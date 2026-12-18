@@ -26,7 +26,7 @@ object TermuxResultBus {
                 exitCode = -1,
                 stdout = "",
                 stderr = reason,
-                internalErrorCode = -1,
+                internalErrorCode = -19,
                 internalErrorMessage = reason
             )
         )
@@ -36,24 +36,45 @@ object TermuxResultBus {
 class TermuxCommandResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val executionId = intent.getStringExtra(TermuxConstants.EXTRA_EXECUTION_ID) ?: return
-        val resultBundle = intent.getBundleExtra(TermuxConstants.RESULT_BUNDLE)
-        val result = if (resultBundle != null) {
-            TermuxExecutionResult(
-                exitCode = resultBundle.getInt(TermuxConstants.RESULT_EXIT_CODE, -1),
-                stdout = resultBundle.getString(TermuxConstants.RESULT_STDOUT, ""),
-                stderr = resultBundle.getString(TermuxConstants.RESULT_STDERR, ""),
-                internalErrorCode = resultBundle.getInt(TermuxConstants.RESULT_ERR, 0),
-                internalErrorMessage = resultBundle.getString(TermuxConstants.RESULT_ERRMSG)
-            )
-        } else {
-            TermuxExecutionResult(
-                exitCode = -1,
-                stdout = "",
-                stderr = "No result bundle returned from Termux RUN_COMMAND.",
-                internalErrorCode = -2,
-                internalErrorMessage = "Missing result bundle"
+        val result = extractResult(intent)
+        TermuxResultBus.complete(executionId, result)
+    }
+
+    companion object {
+        fun extractResult(intent: Intent): TermuxExecutionResult {
+            val resultBundle = intent.getBundleExtra(TermuxConstants.RESULT_BUNDLE)
+                ?: return TermuxExecutionResult(
+                    exitCode = -1,
+                    stdout = "",
+                    stderr = "No result bundle returned from Termux RUN_COMMAND.",
+                    internalErrorCode = -2,
+                    internalErrorMessage = "Missing result bundle"
+                )
+
+            val hasExitCode = resultBundle.containsKey(TermuxConstants.RESULT_EXIT_CODE)
+            val exitCode = if (hasExitCode) {
+                resultBundle.getInt(TermuxConstants.RESULT_EXIT_CODE, -1)
+            } else {
+                -1
+            }
+            val stdout = resultBundle.getString(TermuxConstants.RESULT_STDOUT).orEmpty()
+            val stderr = resultBundle.getString(TermuxConstants.RESULT_STDERR).orEmpty()
+            val stdoutOrigLen = resultBundle.getInt(TermuxConstants.RESULT_STDOUT_ORIGINAL_LENGTH, stdout.length)
+            val stderrOrigLen = resultBundle.getInt(TermuxConstants.RESULT_STDERR_ORIGINAL_LENGTH, stderr.length)
+            val rawErr = resultBundle.getInt(TermuxConstants.RESULT_ERR, 0)
+            val errMsg = resultBundle.getString(TermuxConstants.RESULT_ERRMSG)?.takeIf { it.isNotBlank() }
+            // Termux sets RESULT_ERR to Activity.RESULT_OK (-1) or 0 when no internal error occurred.
+            val normalizedErr = if (rawErr == -1 && errMsg == null) 0 else rawErr
+
+            return TermuxExecutionResult(
+                exitCode = exitCode,
+                stdout = stdout,
+                stderr = stderr,
+                internalErrorCode = normalizedErr,
+                internalErrorMessage = errMsg,
+                stdoutOriginalLength = stdoutOrigLen,
+                stderrOriginalLength = stderrOrigLen
             )
         }
-        TermuxResultBus.complete(executionId, result)
     }
 }

@@ -7,6 +7,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.mediax.downloader.domain.CommandLogEntry
+import com.mediax.downloader.domain.EngineProbeTarget
 import com.mediax.downloader.domain.EngineToolStatus
 import com.mediax.downloader.domain.InstallState
 import com.mediax.downloader.domain.TermuxEnvironmentStatus
@@ -139,11 +142,17 @@ fun EngineManagerScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    val isCheckingAny = isMaintenanceRunning ||
+                        termuxStatus.isChecking ||
+                        ytDlpStatus.state == InstallState.CHECKING ||
+                        ffmpegStatus.state == InstallState.CHECKING ||
+                        ffprobeStatus.state == InstallState.CHECKING
                     FilledTonalButton(
                         onClick = viewModel::refreshEngineHealth,
+                        enabled = !isCheckingAny,
                         modifier = Modifier.testTag("engine_health_check_button")
                     ) {
-                        if (isMaintenanceRunning || ytDlpStatus.state == InstallState.CHECKING) {
+                        if (isCheckingAny) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         } else {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -181,7 +190,7 @@ fun EngineManagerScreen(
                 EngineToolCard(
                     tool = ytDlpStatus,
                     testTagPrefix = "ytdlp",
-                    onHealthCheck = viewModel::refreshEngineHealth,
+                    onHealthCheck = { viewModel.checkEngineTool(EngineProbeTarget.YTDLP) },
                     onUpdate = { viewModel.requestMaintenance(MaintenanceType.UPDATE_YTDLP) },
                     onRepair = { viewModel.requestMaintenance(MaintenanceType.REPAIR_YTDLP) }
                 )
@@ -198,18 +207,18 @@ fun EngineManagerScreen(
                 EngineToolCard(
                     tool = ffmpegStatus,
                     testTagPrefix = "ffmpeg",
-                    onHealthCheck = viewModel::refreshEngineHealth,
-                    onUpdate = { viewModel.requestMaintenance(MaintenanceType.INSTALL_OR_REPAIR_FFMPEG) },
-                    onRepair = { viewModel.requestMaintenance(MaintenanceType.INSTALL_OR_REPAIR_FFMPEG) }
+                    onHealthCheck = { viewModel.checkEngineTool(EngineProbeTarget.FFMPEG) },
+                    onUpdate = { viewModel.requestMaintenance(MaintenanceType.UPDATE_FFMPEG) },
+                    onRepair = { viewModel.requestMaintenance(MaintenanceType.REPAIR_FFMPEG) }
                 )
             }
             item {
                 EngineToolCard(
                     tool = ffprobeStatus,
                     testTagPrefix = "ffprobe",
-                    onHealthCheck = viewModel::refreshEngineHealth,
-                    onUpdate = { viewModel.requestMaintenance(MaintenanceType.INSTALL_OR_REPAIR_FFMPEG) },
-                    onRepair = { viewModel.requestMaintenance(MaintenanceType.INSTALL_OR_REPAIR_FFMPEG) }
+                    onHealthCheck = { viewModel.checkEngineTool(EngineProbeTarget.FFPROBE) },
+                    onUpdate = { viewModel.requestMaintenance(MaintenanceType.UPDATE_FFMPEG) },
+                    onRepair = { viewModel.requestMaintenance(MaintenanceType.REPAIR_FFMPEG) }
                 )
             }
 
@@ -246,6 +255,7 @@ fun EngineManagerScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TermuxBackendCard(
     status: TermuxEnvironmentStatus,
@@ -253,7 +263,11 @@ private fun TermuxBackendCard(
     onOpenAppSettings: () -> Unit,
     onOpenTermux: () -> Unit
 ) {
-    val accent = if (status.isConnected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+    val accent = when {
+        status.isChecking -> MaterialTheme.colorScheme.primary
+        status.isConnected -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.error
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -264,19 +278,27 @@ private fun TermuxBackendCard(
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Terminal,
-                    contentDescription = "Termux Backend",
-                    tint = accent
-                )
+                if (status.isChecking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.5.dp,
+                        color = accent
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Terminal,
+                        contentDescription = "Termux Backend",
+                        tint = accent
+                    )
+                }
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Termux Execution Backend", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = if (status.isConnected) {
-                            "Connected (${status.termuxVersionName ?: "Installed"}) • ${status.architecture ?: "unknown arch"}"
-                        } else {
-                            status.lastProbeError?.message ?: "Disconnected"
+                        text = when {
+                            status.isChecking -> "Probing Termux RUN_COMMAND environment..."
+                            status.isConnected -> "Connected (${status.termuxVersionName ?: "Installed"}) • ${status.architecture ?: "unknown arch"}"
+                            else -> status.lastProbeError?.message ?: "Disconnected"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = accent
@@ -284,15 +306,29 @@ private fun TermuxBackendCard(
                 }
             }
 
-            Row(
+            val technical = status.lastProbeError?.technicalDetails
+            if (!status.isConnected && !technical.isNullOrBlank() && technical != status.lastProbeError?.message) {
+                Text(
+                    text = technical,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 DiagnosticChip("Package", status.isTermuxInstalled)
+                DiagnosticChip("RunCommandService", status.isRunCommandServiceAvailable)
                 DiagnosticChip("RUN_COMMAND", status.hasRunCommandPermission)
                 DiagnosticChip(
-                    "allow-external-apps",
-                    status.allowExternalAppsConfigured == true
+                    label = "allow-external-apps",
+                    ok = status.allowExternalAppsConfigured == true,
+                    indeterminate = status.allowExternalAppsConfigured == null
                 )
             }
 
@@ -322,14 +358,27 @@ private fun TermuxBackendCard(
 }
 
 @Composable
-private fun DiagnosticChip(label: String, ok: Boolean) {
-    val color = if (ok) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+private fun DiagnosticChip(
+    label: String,
+    ok: Boolean,
+    indeterminate: Boolean = false
+) {
+    val color = when {
+        indeterminate -> MaterialTheme.colorScheme.onSurfaceVariant
+        ok -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.error
+    }
+    val statusText = when {
+        indeterminate -> "UNVERIFIED"
+        ok -> "OK"
+        else -> "NO"
+    }
     Surface(
         shape = MaterialTheme.shapes.small,
         color = color.copy(alpha = 0.14f)
     ) {
         Text(
-            text = "$label: ${if (ok) "OK" else "NO"}",
+            text = "$label: $statusText",
             style = MaterialTheme.typography.labelSmall,
             color = color,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -387,12 +436,20 @@ private fun EngineToolCard(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = if (tool.isReady) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
-                            contentDescription = null,
-                            tint = statusColor,
-                            modifier = Modifier.size(14.dp)
-                        )
+                        if (tool.state == InstallState.CHECKING) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = statusColor
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (tool.isReady) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = statusColor,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (tool.isReady) "INSTALLED" else tool.state.name,
@@ -465,6 +522,7 @@ private fun EngineToolCard(
 
 @Composable
 private fun LogEntryCard(entry: CommandLogEntry) {
+    val ok = entry.exitCode == 0 && entry.internalErrorCode in listOf(0, -1) && entry.internalErrorMessage.isNullOrBlank()
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -477,9 +535,16 @@ private fun LogEntryCard(entry: CommandLogEntry) {
             ) {
                 Text(entry.commandTitle, style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = "exit=${entry.exitCode}",
+                    text = if (entry.internalErrorCode != 0) "exit=${entry.exitCode} err=${entry.internalErrorCode}" else "exit=${entry.exitCode}",
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (entry.exitCode == 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                    color = if (ok) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                )
+            }
+            if (!entry.internalErrorMessage.isNullOrBlank()) {
+                Text(
+                    text = entry.internalErrorMessage.take(300),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
                 )
             }
             if (entry.stdout.isNotBlank()) {

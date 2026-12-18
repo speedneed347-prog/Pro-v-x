@@ -1,14 +1,21 @@
 package com.mediax.downloader
 
+import android.content.Intent
+import android.os.Bundle
 import com.mediax.downloader.data.FfprobeParser
+import com.mediax.downloader.domain.EngineProbeTarget
 import com.mediax.downloader.domain.ExtractionResult
+import com.mediax.downloader.domain.InstallState
 import com.mediax.downloader.domain.MediaXErrorType
 import com.mediax.downloader.domain.OutputContainer
 import com.mediax.downloader.domain.ResolutionOption
 import com.mediax.downloader.domain.StreamMode
+import com.mediax.downloader.domain.TermuxExecutionResult
 import com.mediax.downloader.domain.UrlValidationResult
 import com.mediax.downloader.domain.VideoDownloadConfig
+import com.mediax.downloader.termux.TermuxCommandResultReceiver
 import com.mediax.downloader.termux.TermuxConnectionManager
+import com.mediax.downloader.termux.TermuxConstants
 import com.mediax.downloader.ytdlp.UrlValidator
 import com.mediax.downloader.ytdlp.WebpageProbeCategory
 import com.mediax.downloader.ytdlp.YtDlpJsonParser
@@ -184,5 +191,110 @@ class YtDlpPipelineUnitTest {
         assertEquals("2025.03.31", map["YTDLP_VER"])
         assertEquals("/data/data/com.termux/files/usr/bin/ffmpeg", map["FFMPEG_PATH"])
         assertEquals("/data/data/com.termux/files/usr/bin/ffprobe", map["FFPROBE_PATH"])
+    }
+
+    @Test
+    fun termuxResultReceiver_treatsActivityResultOkErrMinusOneAsSuccess() {
+        val probeStdout = """
+            ARCH=aarch64
+            PYTHON_PATH=/data/data/com.termux/files/usr/bin/python3
+            PYTHON_RC=0
+            PYTHON_VER=Python 3.12.8
+            YTDLP_PATH=/data/data/com.termux/files/usr/bin/yt-dlp
+            YTDLP_RC=0
+            YTDLP_VER=2026.12.12
+            FFMPEG_PATH=/data/data/com.termux/files/usr/bin/ffmpeg
+            FFMPEG_RC=0
+            FFMPEG_VER=ffmpeg version 9.1 Copyright (c) 2000-2026
+            FFPROBE_PATH=/data/data/com.termux/files/usr/bin/ffprobe
+            FFPROBE_RC=0
+            FFPROBE_VER=ffprobe version 9.1 Copyright (c) 2007-2026
+            PROBE_COMPLETE=1
+        """.trimIndent()
+
+        val bundle = Bundle().apply {
+            putInt(TermuxConstants.RESULT_EXIT_CODE, 0)
+            putInt(TermuxConstants.RESULT_ERR, -1) // Termux Activity.RESULT_OK when no internal error occurred
+            putString(TermuxConstants.RESULT_STDOUT, probeStdout)
+            putInt(TermuxConstants.RESULT_STDOUT_ORIGINAL_LENGTH, probeStdout.length)
+            putString(TermuxConstants.RESULT_STDERR, "")
+        }
+        val intent = Intent().apply {
+            putExtra(TermuxConstants.RESULT_BUNDLE, bundle)
+        }
+
+        val result = TermuxCommandResultReceiver.extractResult(intent)
+        assertTrue(result.isSuccess)
+        assertFalse(result.hasInternalError)
+        assertFalse(result.isStdoutTruncated)
+
+        val eval = TermuxConnectionManager.evaluateFullProbeResult(result, "0.118.1", 1000L)
+        assertTrue(eval.environment.isConnected)
+        assertEquals("aarch64", eval.environment.architecture)
+        assertEquals("/data/data/com.termux/files/usr/bin/python3", eval.environment.pythonPath)
+
+        assertEquals(InstallState.INSTALLED, eval.ytDlp.state)
+        assertEquals("2026.12.12", eval.ytDlp.version)
+        assertEquals("/data/data/com.termux/files/usr/bin/yt-dlp", eval.ytDlp.executablePath)
+
+        assertEquals(InstallState.INSTALLED, eval.ffmpeg.state)
+        assertEquals("9.1", eval.ffmpeg.version)
+        assertEquals("/data/data/com.termux/files/usr/bin/ffmpeg", eval.ffmpeg.executablePath)
+
+        assertEquals(InstallState.INSTALLED, eval.ffprobe.state)
+        assertEquals("9.1", eval.ffprobe.version)
+        assertEquals("/data/data/com.termux/files/usr/bin/ffprobe", eval.ffprobe.executablePath)
+    }
+
+    @Test
+    fun termuxProbeEvaluator_rejectsEmptyTruncatedAndErrorOutputsSeparately() {
+        val emptyResult = TermuxExecutionResult(exitCode = 0, stdout = "   ", stderr = "")
+        val emptyEval = TermuxConnectionManager.evaluateFullProbeResult(emptyResult, "0.118.1", 1000L)
+        assertFalse(emptyEval.environment.isConnected)
+        assertEquals(InstallState.ERROR, emptyEval.ytDlp.state)
+
+        val truncatedResult = TermuxExecutionResult(
+            exitCode = 0,
+            stdout = "ARCH=aarch64\nYTDLP_PATH=/data/data/com.termux/files/usr/bin/yt-dlp",
+            stderr = "",
+            stdoutOriginalLength = 500
+        )
+        val truncatedEval = TermuxConnectionManager.evaluateFullProbeResult(truncatedResult, "0.118.1", 1000L)
+        assertFalse(truncatedEval.environment.isConnected)
+        assertTrue(truncatedEval.environment.lastProbeError!!.message.contains("truncated", ignoreCase = true))
+
+        val externalAppsDenied = TermuxExecutionResult(
+            exitCode = -1,
+            stdout = "",
+            stderr = "",
+            internalErrorCode = 1,
+            internalErrorMessage = "RunCommandService requires allow-external-apps=true"
+        )
+        val deniedEval = TermuxConnectionManager.evaluateFullProbeResult(externalAppsDenied, "0.118.1", 1000L)
+        assertFalse(deniedEval.environment.isConnected)
+        assertEquals(false, deniedEval.environment.allowExternalAppsConfigured)
+
+        val partialMissingStdout = """
+            ARCH=aarch64
+            PYTHON_PATH=/data/data/com.termux/files/usr/bin/python3
+            YTDLP_PATH=/data/data/com.termux/files/usr/bin/yt-dlp
+            YTDLP_RC=0
+            YTDLP_VER=2026.12.12
+            FFMPEG_PATH=
+            FFPROBE_PATH=/data/data/com.termux/files/usr/bin/ffprobe
+            FFPROBE_RC=127
+            FFPROBE_VER=error while loading shared libraries
+            PROBE_COMPLETE=1
+        """.trimIndent()
+        val partialEval = TermuxConnectionManager.evaluateFullProbeResult(
+            TermuxExecutionResult(exitCode = 0, stdout = partialMissingStdout, stderr = ""),
+            "0.118.1",
+            1000L
+        )
+        assertTrue(partialEval.environment.isConnected)
+        assertEquals(InstallState.INSTALLED, partialEval.ytDlp.state)
+        assertEquals(InstallState.MISSING, partialEval.ffmpeg.state)
+        assertEquals(InstallState.ERROR, partialEval.ffprobe.state)
+        assertEquals("9.1", TermuxConnectionManager.extractCleanVersion(EngineProbeTarget.FFMPEG, "ffmpeg version 9.1"))
     }
 }

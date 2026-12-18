@@ -9,6 +9,7 @@ import com.mediax.downloader.data.LibraryMediaType
 import com.mediax.downloader.data.MediaLibraryEntity
 import com.mediax.downloader.domain.CommandLogEntry
 import com.mediax.downloader.domain.DiscoveredMediaItem
+import com.mediax.downloader.domain.EngineProbeTarget
 import com.mediax.downloader.domain.EngineToolStatus
 import com.mediax.downloader.domain.ExtractionResult
 import com.mediax.downloader.domain.MediaXError
@@ -36,18 +37,23 @@ enum class MaintenanceType(
 ) {
     UPDATE_YTDLP(
         title = "Update yt-dlp",
-        description = "Authorize MediaX to run 'pip install -U yt-dlp' (or pkg upgrade) inside Termux?",
-        shellCommand = "python3 -m pip install --upgrade yt-dlp || pkg upgrade -y yt-dlp"
+        description = "Authorize MediaX to update yt-dlp inside Termux and re-verify the binary version?",
+        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; if command -v python3 >/dev/null 2>&1 && python3 -m pip show yt-dlp >/dev/null 2>&1; then python3 -m pip install --upgrade yt-dlp; else pkg update -y && (pkg upgrade -y yt-dlp || pkg install -y yt-dlp); fi && yt-dlp --version"
     ),
     REPAIR_YTDLP(
         title = "Repair yt-dlp",
-        description = "Authorize MediaX to reinstall yt-dlp and Python dependencies inside Termux?",
-        shellCommand = "pkg update -y && pkg install -y python && python3 -m pip install --force-reinstall yt-dlp"
+        description = "Authorize MediaX to repair missing or broken yt-dlp/Python components inside Termux without reinstalling healthy packages?",
+        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; if ! command -v python3 >/dev/null 2>&1; then pkg update -y && pkg install -y python; fi; if ! command -v yt-dlp >/dev/null 2>&1 || ! yt-dlp --version >/dev/null 2>&1; then python3 -m pip install --upgrade --force-reinstall yt-dlp || pkg install -y yt-dlp; else echo \"yt-dlp already healthy: \$(yt-dlp --version)\"; fi && yt-dlp --version"
     ),
-    INSTALL_OR_REPAIR_FFMPEG(
+    UPDATE_FFMPEG(
+        title = "Update FFmpeg & FFprobe",
+        description = "Authorize MediaX to check for FFmpeg/FFprobe package updates in Termux and verify afterward?",
+        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; pkg update -y && pkg upgrade -y ffmpeg && ffmpeg -version && ffprobe -version"
+    ),
+    REPAIR_FFMPEG(
         title = "Install / Repair FFmpeg & FFprobe",
-        description = "Authorize MediaX to install or reinstall FFmpeg (includes FFprobe) in Termux via 'pkg install -y ffmpeg'?",
-        shellCommand = "pkg update -y && pkg install -y ffmpeg"
+        description = "Authorize MediaX to install or repair FFmpeg/FFprobe in Termux if missing or failing health check?",
+        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; if command -v ffmpeg >/dev/null 2>&1 && ffmpeg -version >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1 && ffprobe -version >/dev/null 2>&1; then echo \"FFmpeg and FFprobe are already healthy\"; else pkg update -y && pkg install -y ffmpeg; fi && ffmpeg -version && ffprobe -version"
     )
 }
 
@@ -245,6 +251,12 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun checkEngineTool(target: EngineProbeTarget) {
+        viewModelScope.launch {
+            termuxManager.checkSingleEngineTool(target)
+        }
+    }
+
     fun requestMaintenance(type: MaintenanceType) {
         _pendingMaintenance.value = type
     }
@@ -261,7 +273,8 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
             val res = termuxManager.runAuthorizedMaintenance(action.title, action.shellCommand)
             _isMaintenanceRunning.value = false
             _snackbarEvents.tryEmit(
-                if (res.isSuccess) "${action.title} completed" else "${action.title} failed (exit ${res.exitCode})"
+                if (res.isSuccess) "${action.title} completed and verified"
+                else "${action.title} failed: ${res.detailedDiagnostic()}"
             )
         }
     }

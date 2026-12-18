@@ -9,27 +9,54 @@ object TermuxScripts {
 
     /**
      * Probes Termux environment, architecture, python3, yt-dlp, ffmpeg, and ffprobe dynamically.
-     * Outputs structured key=value lines.
+     * Captures exact paths, version lines, and executable exit codes, ending with PROBE_COMPLETE=1.
      */
     const val PROBE_ENVIRONMENT_SH = """
+        export PATH="/data/data/com.termux/files/usr/bin:${'$'}HOME/.local/bin:${'$'}PATH"
         echo "ARCH=$(uname -m 2>/dev/null || echo unknown)"
-        echo "PYTHON_PATH=$(command -v python3 2>/dev/null || true)"
+        PYTHON_PATH=$(command -v python3 2>/dev/null || true)
+        echo "PYTHON_PATH=${'$'}PYTHON_PATH"
+        if [ -n "${'$'}PYTHON_PATH" ]; then
+            PYTHON_OUT=$("${'$'}PYTHON_PATH" --version 2>&1)
+            echo "PYTHON_RC=$?"
+            echo "PYTHON_VER=$(printf '%s\n' "${'$'}PYTHON_OUT" | head -n 1)"
+        fi
         YTDLP=$(command -v yt-dlp 2>/dev/null || true)
         echo "YTDLP_PATH=${'$'}YTDLP"
         if [ -n "${'$'}YTDLP" ]; then
-            echo "YTDLP_VER=$(${'$'}YTDLP --version 2>/dev/null | head -n 1 || true)"
+            YTDLP_OUT=$("${'$'}YTDLP" --version 2>&1)
+            echo "YTDLP_RC=$?"
+            echo "YTDLP_VER=$(printf '%s\n' "${'$'}YTDLP_OUT" | head -n 1)"
         fi
         FFMPEG=$(command -v ffmpeg 2>/dev/null || true)
         echo "FFMPEG_PATH=${'$'}FFMPEG"
         if [ -n "${'$'}FFMPEG" ]; then
-            echo "FFMPEG_VER=$(${'$'}FFMPEG -version 2>/dev/null | head -n 1 || true)"
+            FFMPEG_OUT=$("${'$'}FFMPEG" -version 2>&1)
+            echo "FFMPEG_RC=$?"
+            echo "FFMPEG_VER=$(printf '%s\n' "${'$'}FFMPEG_OUT" | head -n 1)"
         fi
         FFPROBE=$(command -v ffprobe 2>/dev/null || true)
         echo "FFPROBE_PATH=${'$'}FFPROBE"
         if [ -n "${'$'}FFPROBE" ]; then
-            echo "FFPROBE_VER=$(${'$'}FFPROBE -version 2>/dev/null | head -n 1 || true)"
+            FFPROBE_OUT=$("${'$'}FFPROBE" -version 2>&1)
+            echo "FFPROBE_RC=$?"
+            echo "FFPROBE_VER=$(printf '%s\n' "${'$'}FFPROBE_OUT" | head -n 1)"
         fi
+        echo "PROBE_COMPLETE=1"
     """
+
+    fun buildSingleToolProbeSh(binaryName: String, keyPrefix: String, versionArg: String): String = """
+        export PATH="/data/data/com.termux/files/usr/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+        echo "ARCH=$(uname -m 2>/dev/null || echo unknown)"
+        TOOL_PATH=$(command -v $binaryName 2>/dev/null || true)
+        echo "${keyPrefix}_PATH=${'$'}TOOL_PATH"
+        if [ -n "${'$'}TOOL_PATH" ]; then
+            TOOL_OUT=$("${'$'}TOOL_PATH" $versionArg 2>&1)
+            echo "${keyPrefix}_RC=$?"
+            echo "${keyPrefix}_VER=$(printf '%s\n' "${'$'}TOOL_OUT" | head -n 1)"
+        fi
+        echo "PROBE_COMPLETE=1"
+    """.trimIndent()
 
     /**
      * Python helper executed with positional args:

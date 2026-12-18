@@ -45,7 +45,6 @@ class MediaXApplication : Application() {
         container = AppContainer(this)
         appScope.launch {
             container.repository.recoverInterruptedOnStartup()
-            container.termuxManager.refreshEnvironmentAndHealth()
         }
     }
 }

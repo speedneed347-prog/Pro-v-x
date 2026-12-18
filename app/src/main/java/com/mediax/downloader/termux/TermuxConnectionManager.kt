@@ -1,5 +1,6 @@
 package com.mediax.downloader.termux
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
@@ -8,6 +9,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.mediax.downloader.domain.CommandLogEntry
+import com.mediax.downloader.domain.EngineProbeTarget
 import com.mediax.downloader.domain.EngineToolStatus
 import com.mediax.downloader.domain.ExternalEngineType
 import com.mediax.downloader.domain.InstallState
@@ -23,6 +25,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -45,6 +49,7 @@ class TermuxConnectionManager(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val requestCodeCounter = AtomicInteger(1000)
+    private val probeMutex = Mutex()
 
     private val _termuxStatus = MutableStateFlow(TermuxEnvironmentStatus())
     val termuxStatus: StateFlow<TermuxEnvironmentStatus> = _termuxStatus.asStateFlow()
@@ -76,9 +81,7 @@ class TermuxConnectionManager(
     private val _logs = MutableStateFlow<List<CommandLogEntry>>(emptyList())
     val logs: StateFlow<List<CommandLogEntry>> = _logs.asStateFlow()
 
-    fun isTermuxInstalled(): Boolean {
-        return getTermuxVersionName() != null
-    }
+    fun isTermuxInstalled(): Boolean = getTermuxVersionName() != null
 
     fun getTermuxVersionName(): String? {
         return try {
@@ -95,6 +98,28 @@ class TermuxConnectionManager(
         } catch (_: PackageManager.NameNotFoundException) {
             null
         }
+    }
+
+    fun isRunCommandServiceAvailable(): Boolean {
+        val probeIntent = Intent(TermuxConstants.ACTION_RUN_COMMAND).apply {
+            component = ComponentName(
+                TermuxConstants.TERMUX_PACKAGE,
+                TermuxConstants.TERMUX_RUN_COMMAND_SERVICE
+            )
+        }
+        val resolveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.resolveService(
+                probeIntent,
+                PackageManager.ResolveInfoFlags.of(0)
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.resolveService(probeIntent, 0)
+        } ?: return false
+        val serviceInfo = resolveInfo.serviceInfo ?: return false
+        return serviceInfo.packageName == TermuxConstants.TERMUX_PACKAGE &&
+            serviceInfo.name == TermuxConstants.TERMUX_RUN_COMMAND_SERVICE &&
+            serviceInfo.exported
     }
 
     fun hasRunCommandPermission(): Boolean {
@@ -149,8 +174,19 @@ class TermuxConnectionManager(
                 exitCode = -1,
                 stdout = "",
                 stderr = "Termux package (${TermuxConstants.TERMUX_PACKAGE}) is not installed.",
-                internalErrorCode = -10,
+                internalErrorCode = ERR_TERMUX_NOT_INSTALLED,
                 internalErrorMessage = "Termux not installed"
+            )
+            appendLog(commandTitle, res)
+            return@withContext res
+        }
+        if (!isRunCommandServiceAvailable()) {
+            val res = TermuxExecutionResult(
+                exitCode = -1,
+                stdout = "",
+                stderr = "Termux service ${TermuxConstants.TERMUX_RUN_COMMAND_SERVICE} is unavailable or not exported.",
+                internalErrorCode = ERR_SERVICE_UNAVAILABLE,
+                internalErrorMessage = "RunCommandService unavailable"
             )
             appendLog(commandTitle, res)
             return@withContext res
@@ -160,7 +196,7 @@ class TermuxConnectionManager(
                 exitCode = -1,
                 stdout = "",
                 stderr = "Missing ${TermuxConstants.PERMISSION_RUN_COMMAND} permission.",
-                internalErrorCode = -11,
+                internalErrorCode = ERR_PERMISSION_DENIED,
                 internalErrorMessage = "Permission missing"
             )
             appendLog(commandTitle, res)
@@ -183,19 +219,25 @@ class TermuxConnectionManager(
                 exitCode = -1,
                 stdout = "",
                 stderr = se.message ?: "Termux blocked external command execution. Enable allow-external-apps=true in ~/.termux/termux.properties.",
-                internalErrorCode = -12,
-                internalErrorMessage = "allow-external-apps disabled"
+                internalErrorCode = ERR_SECURITY_OR_EXTERNAL_APPS,
+                internalErrorMessage = "allow-external-apps disabled or permission rejected"
             )
             appendLog(commandTitle, res)
             return@withContext res
         } catch (e: Exception) {
             TermuxResultBus.cancel(executionId, e.message ?: "Failed to start Termux service")
+            val isBgFgsBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                e is ForegroundServiceStartNotAllowedException
             val res = TermuxExecutionResult(
                 exitCode = -1,
                 stdout = "",
-                stderr = e.message ?: "Failed to invoke Termux RunCommandService.",
-                internalErrorCode = -13,
-                internalErrorMessage = e.message
+                stderr = if (isBgFgsBlocked) {
+                    "Android blocked starting Termux RunCommandService from background. Tap Health Check while MediaX is open."
+                } else {
+                    e.message ?: "Failed to invoke Termux RunCommandService."
+                },
+                internalErrorCode = if (isBgFgsBlocked) ERR_BACKGROUND_START_BLOCKED else ERR_SERVICE_START_FAILED,
+                internalErrorMessage = e.message ?: e::class.java.simpleName
             )
             appendLog(commandTitle, res)
             return@withContext res
@@ -208,9 +250,9 @@ class TermuxConnectionManager(
             TermuxExecutionResult(
                 exitCode = -1,
                 stdout = "",
-                stderr = "Command timed out after ${timeoutMs / 1000}s. Ensure Termux is not battery-restricted and allow-external-apps=true is enabled.",
-                internalErrorCode = -14,
-                internalErrorMessage = "Timeout"
+                stderr = "Command timed out after ${timeoutMs / 1000}s. Ensure Termux is unrestricted for battery usage and allow-external-apps=true is enabled.",
+                internalErrorCode = ERR_TIMEOUT,
+                internalErrorMessage = "Command timed out after ${timeoutMs / 1000}s"
             )
         }
 
@@ -218,41 +260,25 @@ class TermuxConnectionManager(
         result
     }
 
-    suspend fun refreshEnvironmentAndHealth(): TermuxEnvironmentStatus {
-        val installed = isTermuxInstalled()
-        val versionName = getTermuxVersionName()
-        val hasPermission = hasRunCommandPermission()
-
-        if (!installed) {
-            val err = MediaXError(MediaXErrorType.TERMUX_DISCONNECTED)
-            val status = TermuxEnvironmentStatus(
-                isTermuxInstalled = false,
-                hasRunCommandPermission = hasPermission,
-                lastProbeError = err,
-                lastCheckedMs = System.currentTimeMillis()
-            )
-            _termuxStatus.value = status
-            markToolsMissing("Termux is not installed")
-            return status
+    suspend fun refreshEnvironmentAndHealth(): TermuxEnvironmentStatus = probeMutex.withLock {
+        val preflightFailure = checkPreflightStatus(targetsAllTools = true)
+        if (preflightFailure != null) {
+            return@withLock preflightFailure
         }
 
-        if (!hasPermission) {
-            val err = MediaXError(MediaXErrorType.RUN_COMMAND_PERMISSION_MISSING)
-            val status = TermuxEnvironmentStatus(
+        val versionName = getTermuxVersionName()
+        _termuxStatus.update {
+            it.copy(
                 isTermuxInstalled = true,
                 termuxVersionName = versionName,
-                hasRunCommandPermission = false,
-                lastProbeError = err,
-                lastCheckedMs = System.currentTimeMillis()
+                isRunCommandServiceAvailable = true,
+                hasRunCommandPermission = true,
+                isChecking = true
             )
-            _termuxStatus.value = status
-            markToolsMissing("RUN_COMMAND permission missing")
-            return status
         }
-
-        _ytDlpStatus.update { it.copy(state = InstallState.CHECKING) }
-        _ffmpegStatus.update { it.copy(state = InstallState.CHECKING) }
-        _ffprobeStatus.update { it.copy(state = InstallState.CHECKING) }
+        _ytDlpStatus.update { it.copy(state = InstallState.CHECKING, diagnosticMessage = null) }
+        _ffmpegStatus.update { it.copy(state = InstallState.CHECKING, diagnosticMessage = null) }
+        _ffprobeStatus.update { it.copy(state = InstallState.CHECKING, diagnosticMessage = null) }
 
         val probeResult = executeCommand(
             commandTitle = "Environment Health Check",
@@ -263,89 +289,187 @@ class TermuxConnectionManager(
         )
 
         val now = System.currentTimeMillis()
-        if (!probeResult.isSuccess) {
-            val combined = "${probeResult.stderr}\n${probeResult.internalErrorMessage.orEmpty()}".lowercase()
-            val allowExternalFalse = combined.contains("allow-external-apps") ||
-                combined.contains("not allowed") ||
-                probeResult.internalErrorCode == -12 ||
-                probeResult.internalErrorCode == -14
-            val err = MediaXError(
-                type = MediaXErrorType.TERMUX_DISCONNECTED,
-                message = if (allowExternalFalse) {
-                    "Termux rejected RUN_COMMAND. Set allow-external-apps=true in ~/.termux/termux.properties and restart Termux."
-                } else {
-                    probeResult.stderr.ifBlank { "Termux health check failed." }
-                },
-                technicalDetails = probeResult.stderr
-            )
-            val status = TermuxEnvironmentStatus(
+        val parsed = evaluateFullProbeResult(probeResult, versionName, now)
+        _ytDlpStatus.value = parsed.ytDlp
+        _ffmpegStatus.value = parsed.ffmpeg
+        _ffprobeStatus.value = parsed.ffprobe
+        _termuxStatus.value = parsed.environment
+        parsed.environment
+    }
+
+    suspend fun checkSingleEngineTool(target: EngineProbeTarget): EngineToolStatus = probeMutex.withLock {
+        val preflightFailure = checkPreflightStatus(targetsAllTools = false, singleTarget = target)
+        if (preflightFailure != null) {
+            return@withLock when (target) {
+                EngineProbeTarget.YTDLP -> _ytDlpStatus.value
+                EngineProbeTarget.FFMPEG -> _ffmpegStatus.value
+                EngineProbeTarget.FFPROBE -> _ffprobeStatus.value
+            }
+        }
+
+        val versionName = getTermuxVersionName()
+        _termuxStatus.update {
+            it.copy(
                 isTermuxInstalled = true,
                 termuxVersionName = versionName,
+                isRunCommandServiceAvailable = true,
                 hasRunCommandPermission = true,
-                allowExternalAppsConfigured = !allowExternalFalse,
+                isChecking = true
+            )
+        }
+        updateToolFlow(target) { it.copy(state = InstallState.CHECKING, diagnosticMessage = null) }
+
+        val script = TermuxScripts.buildSingleToolProbeSh(
+            binaryName = target.binaryName,
+            keyPrefix = target.keyPrefix,
+            versionArg = target.versionArg
+        )
+        val probeResult = executeCommand(
+            commandTitle = "Check ${target.binaryName}",
+            executablePath = TermuxConstants.TERMUX_SH_PATH,
+            arguments = arrayOf("-c", script),
+            background = true,
+            timeoutMs = 15_000L
+        )
+
+        val now = System.currentTimeMillis()
+        val kv = parseKeyValues(probeResult.stdout)
+        val validationError = validateProbeResult(probeResult, kv)
+        if (validationError != null) {
+            val (err, allowExternalConfigured) = classifyProbeFailure(probeResult, validationError)
+            _termuxStatus.value = TermuxEnvironmentStatus(
+                isTermuxInstalled = true,
+                termuxVersionName = versionName,
+                isRunCommandServiceAvailable = true,
+                hasRunCommandPermission = true,
+                allowExternalAppsConfigured = allowExternalConfigured,
+                isChecking = false,
+                architecture = _termuxStatus.value.architecture,
+                pythonPath = _termuxStatus.value.pythonPath,
+                lastProbeError = err,
+                lastCheckedMs = now
+            )
+            val errStatus = buildConnectionErrorToolStatus(target, err.message, now)
+            updateToolFlow(target) { errStatus }
+            return@withLock errStatus
+        }
+
+        val arch = kv["ARCH"]?.takeIf { it.isNotBlank() && it != "unknown" }
+            ?: _termuxStatus.value.architecture
+        val toolStatus = buildToolStatusFromKv(target, kv, arch, now)
+        updateToolFlow(target) { toolStatus }
+        _termuxStatus.update {
+            it.copy(
+                isTermuxInstalled = true,
+                termuxVersionName = versionName,
+                isRunCommandServiceAvailable = true,
+                hasRunCommandPermission = true,
+                allowExternalAppsConfigured = true,
+                isChecking = false,
+                architecture = arch,
+                lastProbeError = null,
+                lastCheckedMs = now
+            )
+        }
+        toolStatus
+    }
+
+    private fun checkPreflightStatus(
+        targetsAllTools: Boolean,
+        singleTarget: EngineProbeTarget? = null
+    ): TermuxEnvironmentStatus? {
+        val now = System.currentTimeMillis()
+        val installed = isTermuxInstalled()
+        val versionName = getTermuxVersionName()
+        val serviceAvailable = installed && isRunCommandServiceAvailable()
+        val hasPermission = hasRunCommandPermission()
+
+        if (!installed) {
+            val err = MediaXError(
+                type = MediaXErrorType.TERMUX_DISCONNECTED,
+                message = "Termux (${TermuxConstants.TERMUX_PACKAGE}) is not installed on this device."
+            )
+            val status = TermuxEnvironmentStatus(
+                isTermuxInstalled = false,
+                isRunCommandServiceAvailable = false,
+                hasRunCommandPermission = hasPermission,
+                isChecking = false,
                 lastProbeError = err,
                 lastCheckedMs = now
             )
             _termuxStatus.value = status
-            markToolsMissing("Termux probe failed")
+            applyPreflightToolError(targetsAllTools, singleTarget, InstallState.ERROR, err.message, now)
             return status
         }
 
-        val kv = parseKeyValues(probeResult.stdout)
-        val arch = kv["ARCH"]?.takeIf { it.isNotBlank() }
-        val pythonPath = kv["PYTHON_PATH"]?.takeIf { it.isNotBlank() }
-        val ytdlpPath = kv["YTDLP_PATH"]?.takeIf { it.isNotBlank() }
-        val ytdlpVer = kv["YTDLP_VER"]?.takeIf { it.isNotBlank() }
-        val ffmpegPath = kv["FFMPEG_PATH"]?.takeIf { it.isNotBlank() }
-        val ffmpegVer = kv["FFMPEG_VER"]?.takeIf { it.isNotBlank() }
-        val ffprobePath = kv["FFPROBE_PATH"]?.takeIf { it.isNotBlank() }
-        val ffprobeVer = kv["FFPROBE_VER"]?.takeIf { it.isNotBlank() }
+        if (!serviceAvailable) {
+            val err = MediaXError(
+                type = MediaXErrorType.TERMUX_DISCONNECTED,
+                message = "Termux RunCommandService is missing or not exported."
+            )
+            val status = TermuxEnvironmentStatus(
+                isTermuxInstalled = true,
+                termuxVersionName = versionName,
+                isRunCommandServiceAvailable = false,
+                hasRunCommandPermission = hasPermission,
+                isChecking = false,
+                lastProbeError = err,
+                lastCheckedMs = now
+            )
+            _termuxStatus.value = status
+            applyPreflightToolError(targetsAllTools, singleTarget, InstallState.ERROR, err.message, now)
+            return status
+        }
 
-        _ytDlpStatus.value = EngineToolStatus(
-            name = ExternalEngineType.YTDLP.displayName,
-            roleLabel = "External Download Engine",
-            state = if (ytdlpPath != null && ytdlpVer != null) InstallState.INSTALLED else InstallState.MISSING,
-            version = ytdlpVer,
-            executablePath = ytdlpPath,
-            architecture = arch,
-            lastCheckedMs = now,
-            diagnosticMessage = if (ytdlpPath == null) "yt-dlp executable not found in Termux PATH" else null
-        )
+        if (!hasPermission) {
+            val err = MediaXError(MediaXErrorType.RUN_COMMAND_PERMISSION_MISSING)
+            val status = TermuxEnvironmentStatus(
+                isTermuxInstalled = true,
+                termuxVersionName = versionName,
+                isRunCommandServiceAvailable = true,
+                hasRunCommandPermission = false,
+                isChecking = false,
+                lastProbeError = err,
+                lastCheckedMs = now
+            )
+            _termuxStatus.value = status
+            applyPreflightToolError(targetsAllTools, singleTarget, InstallState.ERROR, "RUN_COMMAND permission missing", now)
+            return status
+        }
 
-        _ffmpegStatus.value = EngineToolStatus(
-            name = MediaUtilityType.FFMPEG.displayName,
-            roleLabel = "Media Processing Utility",
-            state = if (ffmpegPath != null && ffmpegVer != null) InstallState.INSTALLED else InstallState.MISSING,
-            version = ffmpegVer,
-            executablePath = ffmpegPath,
-            architecture = arch,
-            lastCheckedMs = now,
-            diagnosticMessage = if (ffmpegPath == null) "ffmpeg executable not found in Termux PATH" else null
-        )
+        return null
+    }
 
-        _ffprobeStatus.value = EngineToolStatus(
-            name = MediaUtilityType.FFPROBE.displayName,
-            roleLabel = "Media Inspection Utility",
-            state = if (ffprobePath != null && ffprobeVer != null) InstallState.INSTALLED else InstallState.MISSING,
-            version = ffprobeVer,
-            executablePath = ffprobePath,
-            architecture = arch,
-            lastCheckedMs = now,
-            diagnosticMessage = if (ffprobePath == null) "ffprobe executable not found in Termux PATH" else null
-        )
+    private fun applyPreflightToolError(
+        targetsAllTools: Boolean,
+        singleTarget: EngineProbeTarget?,
+        state: InstallState,
+        reason: String,
+        now: Long
+    ) {
+        if (targetsAllTools || singleTarget == EngineProbeTarget.YTDLP) {
+            _ytDlpStatus.update {
+                it.copy(state = state, version = null, executablePath = null, diagnosticMessage = reason, lastCheckedMs = now)
+            }
+        }
+        if (targetsAllTools || singleTarget == EngineProbeTarget.FFMPEG) {
+            _ffmpegStatus.update {
+                it.copy(state = state, version = null, executablePath = null, diagnosticMessage = reason, lastCheckedMs = now)
+            }
+        }
+        if (targetsAllTools || singleTarget == EngineProbeTarget.FFPROBE) {
+            _ffprobeStatus.update {
+                it.copy(state = state, version = null, executablePath = null, diagnosticMessage = reason, lastCheckedMs = now)
+            }
+        }
+    }
 
-        val status = TermuxEnvironmentStatus(
-            isTermuxInstalled = true,
-            termuxVersionName = versionName,
-            hasRunCommandPermission = true,
-            allowExternalAppsConfigured = true,
-            architecture = arch,
-            pythonPath = pythonPath,
-            lastProbeError = null,
-            lastCheckedMs = now
-        )
-        _termuxStatus.value = status
-        return status
+    private fun updateToolFlow(target: EngineProbeTarget, updater: (EngineToolStatus) -> EngineToolStatus) {
+        when (target) {
+            EngineProbeTarget.YTDLP -> _ytDlpStatus.update(updater)
+            EngineProbeTarget.FFMPEG -> _ffmpegStatus.update(updater)
+            EngineProbeTarget.FFPROBE -> _ffprobeStatus.update(updater)
+        }
     }
 
     suspend fun runMetadataExtraction(url: String): Pair<TermuxExecutionResult, String?> {
@@ -444,30 +568,37 @@ class TermuxConnectionManager(
         }
     }
 
-    private fun markToolsMissing(reason: String) {
-        val now = System.currentTimeMillis()
-        _ytDlpStatus.update {
-            it.copy(state = InstallState.MISSING, version = null, executablePath = null, diagnosticMessage = reason, lastCheckedMs = now)
-        }
-        _ffmpegStatus.update {
-            it.copy(state = InstallState.MISSING, version = null, executablePath = null, diagnosticMessage = reason, lastCheckedMs = now)
-        }
-        _ffprobeStatus.update {
-            it.copy(state = InstallState.MISSING, version = null, executablePath = null, diagnosticMessage = reason, lastCheckedMs = now)
-        }
-    }
-
     private fun appendLog(title: String, result: TermuxExecutionResult) {
         val entry = CommandLogEntry(
             commandTitle = title,
             stdout = result.stdout.take(4000),
             stderr = result.stderr.take(4000),
-            exitCode = result.exitCode
+            exitCode = result.exitCode,
+            internalErrorCode = result.internalErrorCode,
+            internalErrorMessage = result.internalErrorMessage
         )
         _logs.update { current -> (listOf(entry) + current).take(50) }
     }
 
+    data class FullProbeEvaluation(
+        val environment: TermuxEnvironmentStatus,
+        val ytDlp: EngineToolStatus,
+        val ffmpeg: EngineToolStatus,
+        val ffprobe: EngineToolStatus
+    )
+
     companion object {
+        const val ERR_TERMUX_NOT_INSTALLED = -10
+        const val ERR_PERMISSION_DENIED = -11
+        const val ERR_SECURITY_OR_EXTERNAL_APPS = -12
+        const val ERR_SERVICE_START_FAILED = -13
+        const val ERR_TIMEOUT = -14
+        const val ERR_SERVICE_UNAVAILABLE = -15
+        const val ERR_BACKGROUND_START_BLOCKED = -16
+
+        private val FFMPEG_VERSION_REGEX = Regex("""(?:^|\s)ffmpeg\s+version\s+([^\s]+)""", RegexOption.IGNORE_CASE)
+        private val FFPROBE_VERSION_REGEX = Regex("""(?:^|\s)ffprobe\s+version\s+([^\s]+)""", RegexOption.IGNORE_CASE)
+
         fun parseKeyValues(output: String): Map<String, String> {
             val map = mutableMapOf<String, String>()
             output.lineSequence().forEach { line ->
@@ -479,6 +610,208 @@ class TermuxConnectionManager(
                 }
             }
             return map
+        }
+
+        fun extractCleanVersion(target: EngineProbeTarget, rawFirstLine: String?): String? {
+            val trimmed = rawFirstLine?.trim()?.takeIf { it.isNotBlank() } ?: return null
+            return when (target) {
+                EngineProbeTarget.YTDLP -> trimmed
+                EngineProbeTarget.FFMPEG -> FFMPEG_VERSION_REGEX.find(trimmed)?.groupValues?.getOrNull(1) ?: trimmed
+                EngineProbeTarget.FFPROBE -> FFPROBE_VERSION_REGEX.find(trimmed)?.groupValues?.getOrNull(1) ?: trimmed
+            }
+        }
+
+        fun validateProbeResult(result: TermuxExecutionResult, kv: Map<String, String>): String? {
+            if (!result.isSuccess) {
+                return result.detailedDiagnostic()
+            }
+            if (result.stdout.isBlank()) {
+                return "Termux RUN_COMMAND returned empty output."
+            }
+            if (result.isStdoutTruncated) {
+                return "Termux RUN_COMMAND stdout was truncated (${result.stdout.length}/${result.stdoutOriginalLength} chars)."
+            }
+            if (kv["PROBE_COMPLETE"] != "1") {
+                return "Termux probe output was incomplete or truncated (missing PROBE_COMPLETE marker)."
+            }
+            return null
+        }
+
+        fun classifyProbeFailure(
+            result: TermuxExecutionResult,
+            validationError: String
+        ): Pair<MediaXError, Boolean?> {
+            val combined = "${result.stderr}\n${result.internalErrorMessage.orEmpty()}".lowercase()
+            val explicitExternalAppsError = result.internalErrorCode == ERR_SECURITY_OR_EXTERNAL_APPS ||
+                combined.contains("allow-external-apps") ||
+                combined.contains("not allowed to run") ||
+                combined.contains("external apps")
+
+            val (type, message, allowExternalConfigured) = when {
+                result.internalErrorCode == ERR_TERMUX_NOT_INSTALLED -> Triple(
+                    MediaXErrorType.TERMUX_DISCONNECTED,
+                    "Termux (${TermuxConstants.TERMUX_PACKAGE}) is not installed.",
+                    null
+                )
+                result.internalErrorCode == ERR_SERVICE_UNAVAILABLE -> Triple(
+                    MediaXErrorType.TERMUX_DISCONNECTED,
+                    "Termux RunCommandService is missing or disabled.",
+                    null
+                )
+                result.internalErrorCode == ERR_PERMISSION_DENIED -> Triple(
+                    MediaXErrorType.RUN_COMMAND_PERMISSION_MISSING,
+                    MediaXErrorType.RUN_COMMAND_PERMISSION_MISSING.defaultMessage,
+                    null
+                )
+                explicitExternalAppsError -> Triple(
+                    MediaXErrorType.TERMUX_DISCONNECTED,
+                    "Termux rejected RUN_COMMAND. Set allow-external-apps=true in ~/.termux/termux.properties and restart Termux.",
+                    false
+                )
+                result.internalErrorCode == ERR_TIMEOUT -> Triple(
+                    MediaXErrorType.TERMUX_DISCONNECTED,
+                    "Termux RUN_COMMAND timed out. Check battery optimization and allow-external-apps=true in Termux.",
+                    null
+                )
+                result.internalErrorCode == ERR_BACKGROUND_START_BLOCKED -> Triple(
+                    MediaXErrorType.TERMUX_DISCONNECTED,
+                    "Android blocked background launch of Termux RunCommandService. Tap Health Check now.",
+                    null
+                )
+                else -> Triple(
+                    MediaXErrorType.TERMUX_DISCONNECTED,
+                    validationError.ifBlank { "Termux execution failed (exitCode=${result.exitCode}, err=${result.internalErrorCode})." },
+                    null
+                )
+            }
+
+            return MediaXError(
+                type = type,
+                message = message,
+                technicalDetails = result.detailedDiagnostic()
+            ) to allowExternalConfigured
+        }
+
+        fun buildToolStatusFromKv(
+            target: EngineProbeTarget,
+            kv: Map<String, String>,
+            arch: String?,
+            now: Long
+        ): EngineToolStatus {
+            val (displayName, roleLabel) = when (target) {
+                EngineProbeTarget.YTDLP -> ExternalEngineType.YTDLP.displayName to "External Download Engine"
+                EngineProbeTarget.FFMPEG -> MediaUtilityType.FFMPEG.displayName to "Media Processing Utility"
+                EngineProbeTarget.FFPROBE -> MediaUtilityType.FFPROBE.displayName to "Media Inspection Utility"
+            }
+            val path = kv["${target.keyPrefix}_PATH"]?.takeIf { it.isNotBlank() }
+            val rc = kv["${target.keyPrefix}_RC"]?.toIntOrNull()
+            val rawVer = kv["${target.keyPrefix}_VER"]?.takeIf { it.isNotBlank() }
+            val cleanVer = extractCleanVersion(target, rawVer)
+
+            return when {
+                path == null -> EngineToolStatus(
+                    name = displayName,
+                    roleLabel = roleLabel,
+                    state = InstallState.MISSING,
+                    version = null,
+                    executablePath = null,
+                    architecture = arch,
+                    lastCheckedMs = now,
+                    diagnosticMessage = "${target.binaryName} executable not found in Termux PATH"
+                )
+                rc != 0 || cleanVer == null -> EngineToolStatus(
+                    name = displayName,
+                    roleLabel = roleLabel,
+                    state = InstallState.ERROR,
+                    version = null,
+                    executablePath = path,
+                    architecture = arch,
+                    lastCheckedMs = now,
+                    diagnosticMessage = "${target.binaryName} at $path failed health check (exit=${rc ?: -1})"
+                )
+                else -> EngineToolStatus(
+                    name = displayName,
+                    roleLabel = roleLabel,
+                    state = InstallState.INSTALLED,
+                    version = cleanVer,
+                    executablePath = path,
+                    architecture = arch,
+                    lastCheckedMs = now,
+                    diagnosticMessage = null
+                )
+            }
+        }
+
+        fun buildConnectionErrorToolStatus(
+            target: EngineProbeTarget,
+            reason: String,
+            now: Long
+        ): EngineToolStatus {
+            val (displayName, roleLabel) = when (target) {
+                EngineProbeTarget.YTDLP -> ExternalEngineType.YTDLP.displayName to "External Download Engine"
+                EngineProbeTarget.FFMPEG -> MediaUtilityType.FFMPEG.displayName to "Media Processing Utility"
+                EngineProbeTarget.FFPROBE -> MediaUtilityType.FFPROBE.displayName to "Media Inspection Utility"
+            }
+            return EngineToolStatus(
+                name = displayName,
+                roleLabel = roleLabel,
+                state = InstallState.ERROR,
+                version = null,
+                executablePath = null,
+                architecture = null,
+                lastCheckedMs = now,
+                diagnosticMessage = reason
+            )
+        }
+
+        fun evaluateFullProbeResult(
+            probeResult: TermuxExecutionResult,
+            termuxVersionName: String?,
+            now: Long
+        ): FullProbeEvaluation {
+            val kv = parseKeyValues(probeResult.stdout)
+            val validationError = validateProbeResult(probeResult, kv)
+            if (validationError != null) {
+                val (err, allowExternalConfigured) = classifyProbeFailure(probeResult, validationError)
+                val env = TermuxEnvironmentStatus(
+                    isTermuxInstalled = true,
+                    termuxVersionName = termuxVersionName,
+                    isRunCommandServiceAvailable = true,
+                    hasRunCommandPermission = true,
+                    allowExternalAppsConfigured = allowExternalConfigured,
+                    isChecking = false,
+                    lastProbeError = err,
+                    lastCheckedMs = now
+                )
+                return FullProbeEvaluation(
+                    environment = env,
+                    ytDlp = buildConnectionErrorToolStatus(EngineProbeTarget.YTDLP, err.message, now),
+                    ffmpeg = buildConnectionErrorToolStatus(EngineProbeTarget.FFMPEG, err.message, now),
+                    ffprobe = buildConnectionErrorToolStatus(EngineProbeTarget.FFPROBE, err.message, now)
+                )
+            }
+
+            val arch = kv["ARCH"]?.takeIf { it.isNotBlank() && it != "unknown" }
+            val pythonPath = kv["PYTHON_PATH"]?.takeIf { it.isNotBlank() }
+
+            val env = TermuxEnvironmentStatus(
+                isTermuxInstalled = true,
+                termuxVersionName = termuxVersionName,
+                isRunCommandServiceAvailable = true,
+                hasRunCommandPermission = true,
+                allowExternalAppsConfigured = true,
+                isChecking = false,
+                architecture = arch,
+                pythonPath = pythonPath,
+                lastProbeError = null,
+                lastCheckedMs = now
+            )
+            return FullProbeEvaluation(
+                environment = env,
+                ytDlp = buildToolStatusFromKv(EngineProbeTarget.YTDLP, kv, arch, now),
+                ffmpeg = buildToolStatusFromKv(EngineProbeTarget.FFMPEG, kv, arch, now),
+                ffprobe = buildToolStatusFromKv(EngineProbeTarget.FFPROBE, kv, arch, now)
+            )
         }
     }
 }

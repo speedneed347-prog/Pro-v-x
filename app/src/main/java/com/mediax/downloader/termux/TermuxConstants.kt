@@ -19,7 +19,9 @@ object TermuxConstants {
 
     const val RESULT_BUNDLE = "result"
     const val RESULT_STDOUT = "stdout"
+    const val RESULT_STDOUT_ORIGINAL_LENGTH = "stdout_original_length"
     const val RESULT_STDERR = "stderr"
+    const val RESULT_STDERR_ORIGINAL_LENGTH = "stderr_original_length"
     const val RESULT_EXIT_CODE = "exitCode"
     const val RESULT_ERR = "err"
     const val RESULT_ERRMSG = "errmsg"

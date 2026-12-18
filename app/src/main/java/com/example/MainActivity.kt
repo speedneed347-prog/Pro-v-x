@@ -50,6 +50,8 @@ class MainActivity : ComponentActivity() {
                 }
                 if (toRequest.isNotEmpty()) {
                     permissionLauncher.launch(toRequest.toTypedArray())
+                } else {
+                    viewModel.refreshEngineHealth()
                 }
             }
 
