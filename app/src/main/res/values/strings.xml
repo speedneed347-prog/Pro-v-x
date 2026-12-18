@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">MediaX</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_library">Library</string>
+    <string name="nav_engines">Engines</string>
+    <string name="mode_simple">Simple</string>
+    <string name="mode_advanced">Advanced</string>
+    <string name="url_input_hint">Paste video, playlist, or media webpage URL</string>
+    <string name="action_paste">Paste</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_scan_webpage">Scan Webpage</string>
+    <string name="action_quick_download">Quick Download</string>
+    <string name="section_running_processors">RUNNING PROCESSORS</string>
+    <string name="empty_running_processors">No active processing tasks</string>
+    <string name="section_discovered_media">Discovered Media</string>
+    <string name="section_active_downloads">Active Downloads</string>
+    <string name="engine_manager_title">Engine Manager</string>
+    <string name="external_download_engine">External Download Engine</string>
+    <string name="media_processing_utilities">Media Processing Utilities</string>
+    <string name="library_title">Media Library</string>
+    <string name="empty_library_title">Your Media Vault Is Empty</string>
+    <string name="empty_library_subtitle">Downloaded videos and audio verified by FFprobe are stored privately in MediaX first.</string>
+    <string name="notification_channel_downloads">MediaX Downloads</string>
+    <string name="notification_channel_playback">MediaX Playback</string>
+    <string name="cancel_download">Cancel</string>
+</resources>

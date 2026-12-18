@@ -1,0 +1,6 @@
+{
+  "name": "MediaX",
+  "description": "Universal Media Downloader powered exclusively by yt-dlp via Termux with FFmpeg/FFprobe processing, Running Processors dashboard, private Media Library, and Media3 ExoPlayer playback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

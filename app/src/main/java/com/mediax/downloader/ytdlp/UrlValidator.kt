@@ -1,0 +1,105 @@
+package com.mediax.downloader.ytdlp
+
+import com.mediax.downloader.domain.MediaXError
+import com.mediax.downloader.domain.MediaXErrorType
+import com.mediax.downloader.domain.UrlValidationResult
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.URI
+import java.util.concurrent.TimeUnit
+
+object UrlValidator {
+
+    private val urlRegex = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
+
+    fun extractFirstUrl(rawText: String): String {
+        val trimmed = rawText.trim()
+        val match = urlRegex.find(trimmed)
+        return (match?.value ?: trimmed).trimEnd('.', ',', ';', ')')
+    }
+
+    fun validate(rawInput: String): UrlValidationResult {
+        val candidate = extractFirstUrl(rawInput)
+        if (candidate.isBlank()) {
+            return UrlValidationResult.Invalid(
+                MediaXError(MediaXErrorType.INVALID_URL, "Please enter or paste a webpage or media URL.")
+            )
+        }
+        return try {
+            val uri = URI(candidate)
+            val scheme = uri.scheme?.lowercase()
+            val host = uri.host
+            if ((scheme != "http" && scheme != "https") || host.isNullOrBlank() || !host.contains(".")) {
+                UrlValidationResult.Invalid(
+                    MediaXError(
+                        MediaXErrorType.INVALID_URL,
+                        "Only valid http:// or https:// URLs with a domain name are supported."
+                    )
+                )
+            } else {
+                UrlValidationResult.Valid(candidate)
+            }
+        } catch (e: Exception) {
+            UrlValidationResult.Invalid(
+                MediaXError(
+                    MediaXErrorType.INVALID_URL,
+                    "Malformed URL: ${e.message ?: "unable to parse"}"
+                )
+            )
+        }
+    }
+}
+
+enum class WebpageProbeCategory {
+    IMAGE_ONLY,
+    DIRECT_IMAGE_URL,
+    HTML_WITH_VIDEO_TAG,
+    HTML_NO_VIDEO,
+    AUTH_OR_FORBIDDEN,
+    NOT_FOUND,
+    NETWORK_ERROR
+}
+
+class WebpageDiagnosticProbe(
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+) {
+    fun inspectUrl(url: String): WebpageProbeCategory {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Android 14; Mobile) MediaX/1.0")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                when (resp.code) {
+                    401, 403 -> return WebpageProbeCategory.AUTH_OR_FORBIDDEN
+                    404, 410 -> return WebpageProbeCategory.NOT_FOUND
+                }
+                val contentType = resp.header("Content-Type")?.lowercase().orEmpty()
+                if (contentType.startsWith("image/")) {
+                    return WebpageProbeCategory.DIRECT_IMAGE_URL
+                }
+                if (contentType.contains("text/html") || contentType.contains("application/xhtml")) {
+                    val body = resp.body?.string()?.take(256 * 1024).orEmpty().lowercase()
+                    val hasVideoHint = body.contains("<video") ||
+                        body.contains(".m3u8") ||
+                        body.contains(".mpd") ||
+                        body.contains("og:video")
+                    val hasImg = body.contains("<img") || body.contains("og:image")
+                    return when {
+                        hasVideoHint -> WebpageProbeCategory.HTML_WITH_VIDEO_TAG
+                        hasImg -> WebpageProbeCategory.IMAGE_ONLY
+                        else -> WebpageProbeCategory.HTML_NO_VIDEO
+                    }
+                }
+                WebpageProbeCategory.HTML_NO_VIDEO
+            }
+        } catch (_: Exception) {
+            WebpageProbeCategory.NETWORK_ERROR
+        }
+    }
+}
