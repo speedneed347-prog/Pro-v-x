@@ -45,9 +45,14 @@ data class TermuxEnvironmentStatus(
     val isChecking: Boolean = false,
     val architecture: String? = null,
     val pythonPath: String? = null,
+    val hasBeautifulSoup: Boolean = false,
+    val hasRequests: Boolean = false,
     val lastProbeError: MediaXError? = null,
     val lastCheckedMs: Long = 0L
 ) {
+    val hasHtmlExtractorPackages: Boolean
+        get() = !pythonPath.isNullOrBlank() && hasBeautifulSoup && hasRequests
+
     val isConnected: Boolean
         get() = isTermuxInstalled &&
             isRunCommandServiceAvailable &&

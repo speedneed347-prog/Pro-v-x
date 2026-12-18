@@ -89,6 +89,7 @@ fun HomeScreen(
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
     val termuxStatus by viewModel.termuxStatus.collectAsStateWithLifecycle()
     val ytDlpStatus by viewModel.ytDlpStatus.collectAsStateWithLifecycle()
+    val ffmpegStatus by viewModel.ffmpegStatus.collectAsStateWithLifecycle()
     val isAdvancedMode by viewModel.isAdvancedMode.collectAsStateWithLifecycle()
 
     Box(
@@ -135,6 +136,59 @@ fun HomeScreen(
                 )
             }
 
+            val needsPackageSetup = termuxStatus.isConnected &&
+                (!ytDlpStatus.isReady || !ffmpegStatus.isReady || !termuxStatus.hasHtmlExtractorPackages)
+            if (needsPackageSetup) {
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("package_setup_banner"),
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "HTML Video & Engine Packages",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                val missingList = buildList {
+                                    if (!ytDlpStatus.isReady) add("yt-dlp")
+                                    if (!ffmpegStatus.isReady) add("FFmpeg")
+                                    if (!termuxStatus.hasHtmlExtractorPackages) add("bs4 + requests")
+                                }.joinToString(", ")
+                                Text(
+                                    text = "Recommended missing packages: $missingList",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            FilledTonalButton(
+                                onClick = {
+                                    viewModel.requestMaintenance(com.mediax.downloader.ui.MaintenanceType.INSTALL_REQUIRED_PACKAGES)
+                                    onOpenEngineManager()
+                                },
+                                modifier = Modifier.testTag("home_install_packages_button")
+                            ) {
+                                Text("Install")
+                            }
+                        }
+                    }
+                }
+            }
+
             // Error Recovery Banner (when present)
             uiError?.let { error ->
                 item {
@@ -163,10 +217,10 @@ fun HomeScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (successResult.isPlaylist) {
-                                    "Discovered Playlist (${successResult.items.size})"
-                                } else {
-                                    stringResource(R.string.section_discovered_media)
+                                text = when {
+                                    successResult.isPlaylist -> "Discovered Playlist (${successResult.items.size})"
+                                    successResult.items.size > 1 -> "Discovered Videos (${successResult.items.size})"
+                                    else -> stringResource(R.string.section_discovered_media)
                                 },
                                 style = MaterialTheme.typography.titleLarge
                             )

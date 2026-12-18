@@ -54,6 +54,11 @@ enum class MaintenanceType(
         title = "Install / Repair FFmpeg & FFprobe",
         description = "Authorize MediaX to install or repair FFmpeg/FFprobe in Termux if missing or failing health check?",
         shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; if command -v ffmpeg >/dev/null 2>&1 && ffmpeg -version >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1 && ffprobe -version >/dev/null 2>&1; then echo \"FFmpeg and FFprobe are already healthy\"; else pkg update -y && pkg install -y ffmpeg; fi && ffmpeg -version && ffprobe -version"
+    ),
+    INSTALL_REQUIRED_PACKAGES(
+        title = "Install Required Packages",
+        description = "Authorize MediaX to install any missing Termux packages needed for HTML multi-video scanning & resolution merging (python, yt-dlp, ffmpeg, beautifulsoup4, requests)? Already healthy packages will not be reinstalled.",
+        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; NEED_PKG=0; command -v python3 >/dev/null 2>&1 || NEED_PKG=1; (command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1) || NEED_PKG=1; if [ \"\$NEED_PKG\" = \"1\" ]; then pkg update -y; command -v python3 >/dev/null 2>&1 || pkg install -y python; (command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1) || pkg install -y ffmpeg; fi; if ! command -v yt-dlp >/dev/null 2>&1; then python3 -m pip install --upgrade yt-dlp || pkg install -y yt-dlp; fi; if ! python3 -c \"import bs4, requests\" >/dev/null 2>&1; then python3 -m pip install --upgrade beautifulsoup4 requests; fi; yt-dlp --version && ffmpeg -version | head -n 1 && python3 -c \"import bs4, requests; print('HTML_DEPS_OK')\""
     )
 }
 

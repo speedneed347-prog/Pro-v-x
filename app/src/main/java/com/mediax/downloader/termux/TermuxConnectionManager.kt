@@ -472,28 +472,39 @@ class TermuxConnectionManager(
         }
     }
 
-    suspend fun runMetadataExtraction(url: String): Pair<TermuxExecutionResult, String?> {
+    suspend fun runMetadataExtraction(
+        url: String,
+        extraCandidateUrls: List<String> = emptyList()
+    ): Pair<TermuxExecutionResult, String?> {
         if (!_termuxStatus.value.isConnected || !_ytDlpStatus.value.isReady) {
             refreshEnvironmentAndHealth()
         }
         val python = _termuxStatus.value.pythonPath ?: "${TermuxConstants.TERMUX_PREFIX_BIN}/python3"
         val ytdlp = _ytDlpStatus.value.executablePath ?: "${TermuxConstants.TERMUX_PREFIX_BIN}/yt-dlp"
+        val ffprobe = _ffprobeStatus.value.executablePath ?: ""
 
         LocalIpcServer().use { ipc ->
             ipc.start(scope)
+            val baseArgs = mutableListOf(
+                "-c",
+                TermuxScripts.EXTRACT_METADATA_PY,
+                ipc.port.toString(),
+                ipc.token,
+                ytdlp,
+                url,
+                ffprobe
+            )
+            extraCandidateUrls
+                .filter { it.startsWith("http://") || it.startsWith("https://") }
+                .take(20)
+                .forEach { baseArgs.add(it) }
+
             val result = executeCommand(
-                commandTitle = "yt-dlp Metadata Extraction",
+                commandTitle = if (extraCandidateUrls.isEmpty()) "yt-dlp Metadata Extraction" else "yt-dlp Metadata Extraction (+WebView)",
                 executablePath = python,
-                arguments = arrayOf(
-                    "-c",
-                    TermuxScripts.EXTRACT_METADATA_PY,
-                    ipc.port.toString(),
-                    ipc.token,
-                    ytdlp,
-                    url
-                ),
+                arguments = baseArgs.toTypedArray(),
                 background = true,
-                timeoutMs = 90_000L
+                timeoutMs = 120_000L
             )
             return result to ipc.metadataJson
         }
@@ -793,6 +804,8 @@ class TermuxConnectionManager(
 
             val arch = kv["ARCH"]?.takeIf { it.isNotBlank() && it != "unknown" }
             val pythonPath = kv["PYTHON_PATH"]?.takeIf { it.isNotBlank() }
+            val hasBs4 = kv["BS4_OK"] == "1"
+            val hasRequests = kv["REQUESTS_OK"] == "1"
 
             val env = TermuxEnvironmentStatus(
                 isTermuxInstalled = true,
@@ -803,6 +816,8 @@ class TermuxConnectionManager(
                 isChecking = false,
                 architecture = arch,
                 pythonPath = pythonPath,
+                hasBeautifulSoup = hasBs4,
+                hasRequests = hasRequests,
                 lastProbeError = null,
                 lastCheckedMs = now
             )

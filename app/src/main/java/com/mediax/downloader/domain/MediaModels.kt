@@ -56,13 +56,33 @@ data class MediaFormatOption(
     val abrKbps: Double? = null,
     val fileSizeBytes: Long? = null,
     val formatNote: String? = null,
-    val protocol: String? = null
+    val protocol: String? = null,
+    val directStreamUrl: String? = null
 ) {
-    val hasVideo: Boolean get() = !vcodec.isNullOrBlank() && vcodec != "none" && (height != null || width != null)
-    val hasAudio: Boolean get() = !acodec.isNullOrBlank() && acodec != "none"
-    val isMuxed: Boolean get() = hasVideo && hasAudio
     val isHls: Boolean get() = protocol?.contains("m3u8", ignoreCase = true) == true
     val isDash: Boolean get() = protocol?.contains("dash", ignoreCase = true) == true || protocol?.contains("mpd", ignoreCase = true) == true
+
+    val hasVideo: Boolean
+        get() {
+            val cleanV = vcodec?.trim()?.lowercase()
+            if (cleanV == "none") return false
+            if (!cleanV.isNullOrBlank()) return true
+            val extLower = ext.trim().lowercase()
+            if (extLower in AUDIO_ONLY_EXTENSIONS) return false
+            return height != null || width != null || extLower in VIDEO_EXTENSIONS || isHls || isDash
+        }
+
+    val hasAudio: Boolean
+        get() {
+            val cleanA = acodec?.trim()?.lowercase()
+            if (cleanA == "none") return false
+            if (!cleanA.isNullOrBlank()) return true
+            val extLower = ext.trim().lowercase()
+            return extLower in AUDIO_ONLY_EXTENSIONS ||
+                (vcodec?.trim()?.lowercase() != "none" && (extLower in MUXED_VIDEO_EXTENSIONS || isHls || isDash))
+        }
+
+    val isMuxed: Boolean get() = hasVideo && hasAudio
 
     val resolutionLabel: String
         get() = when {
@@ -90,6 +110,12 @@ data class MediaFormatOption(
                 }
             }
         }
+
+    companion object {
+        private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "m4v", "avi", "flv", "ts", "3gp", "ogv", "m3u8")
+        private val MUXED_VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "m4v", "avi", "flv", "ts", "3gp", "ogv")
+        private val AUDIO_ONLY_EXTENSIONS = setOf("mp3", "m4a", "aac", "opus", "ogg", "wav", "flac", "weba")
+    }
 }
 
 data class DiscoveredMediaItem(

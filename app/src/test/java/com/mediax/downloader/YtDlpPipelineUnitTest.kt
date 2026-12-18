@@ -297,4 +297,100 @@ class YtDlpPipelineUnitTest {
         assertEquals(InstallState.ERROR, partialEval.ffprobe.state)
         assertEquals("9.1", TermuxConnectionManager.extractCleanVersion(EngineProbeTarget.FFMPEG, "ffmpeg version 9.1"))
     }
+
+    @Test
+    fun htmlPageMultiVideoAndDirectStreams_preserveAllVideosAndExactResolutionUrls() {
+        val htmlPlaylistJson = """
+            {
+              "_type": "playlist",
+              "title": "Sample HTML Page",
+              "entries": [
+                {
+                  "id": "same_id",
+                  "title": "Direct HTML5 Video Without Dimensions",
+                  "webpage_url": "https://example.com/videos/intro.mp4",
+                  "ext": "mp4",
+                  "url": "https://example.com/videos/intro.mp4"
+                },
+                {
+                  "id": "same_id",
+                  "title": "Multi-Source HTML5 Video",
+                  "webpage_url": "https://example.com/page.html",
+                  "extractor_key": "HTML5",
+                  "formats": [
+                    {
+                      "format_id": "html_1_0_720",
+                      "ext": "mp4",
+                      "height": 720,
+                      "vcodec": "h264",
+                      "acodec": "aac",
+                      "_mediax_direct_url": "https://cdn.example.com/video2-720p.mp4"
+                    },
+                    {
+                      "format_id": "html_1_1_1080",
+                      "ext": "mp4",
+                      "height": 1080,
+                      "vcodec": "h264",
+                      "acodec": "aac",
+                      "_mediax_direct_url": "https://cdn.example.com/video2-1080p.mp4"
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = YtDlpJsonParser.parseMetadata("https://example.com/page.html", htmlPlaylistJson)
+        assertTrue(result is ExtractionResult.Success)
+        val success = result as ExtractionResult.Success
+        assertEquals(2, success.items.size)
+        assertEquals("same_id", success.items[0].entryId)
+        assertEquals("same_id_1", success.items[1].entryId)
+        assertTrue(success.items[0].hasVideoStreams)
+        assertFalse(success.items[0].isAudioOnlySource)
+
+        val second = success.items[1]
+        assertTrue(second.availableResolutions.contains(ResolutionOption.P720))
+        assertTrue(second.availableResolutions.contains(ResolutionOption.P1080))
+
+        val spec720 = YtDlpJsonParser.resolveDownloadSpec(
+            second,
+            VideoDownloadConfig(second.entryId, ResolutionOption.P720, StreamMode.VIDEO_AUDIO, OutputContainer.MP4)
+        ).getOrThrow()
+        assertEquals("https://cdn.example.com/video2-720p.mp4", spec720.first)
+
+        val spec1080 = YtDlpJsonParser.resolveDownloadSpec(
+            second,
+            VideoDownloadConfig(second.entryId, ResolutionOption.P1080, StreamMode.VIDEO_AUDIO, OutputContainer.MP4)
+        ).getOrThrow()
+        assertEquals("https://cdn.example.com/video2-1080p.mp4", spec1080.first)
+    }
+
+    @Test
+    fun termuxProbeEvaluator_tracksHtmlExtractorDependencies() {
+        val stdout = """
+            ARCH=aarch64
+            PYTHON_PATH=/data/data/com.termux/files/usr/bin/python3
+            BS4_OK=1
+            REQUESTS_OK=1
+            YTDLP_PATH=/data/data/com.termux/files/usr/bin/yt-dlp
+            YTDLP_RC=0
+            YTDLP_VER=2026.12.12
+            FFMPEG_PATH=/data/data/com.termux/files/usr/bin/ffmpeg
+            FFMPEG_RC=0
+            FFMPEG_VER=ffmpeg version 9.1
+            FFPROBE_PATH=/data/data/com.termux/files/usr/bin/ffprobe
+            FFPROBE_RC=0
+            FFPROBE_VER=ffprobe version 9.1
+            PROBE_COMPLETE=1
+        """.trimIndent()
+        val eval = TermuxConnectionManager.evaluateFullProbeResult(
+            TermuxExecutionResult(exitCode = 0, stdout = stdout, stderr = ""),
+            "0.118.1",
+            1000L
+        )
+        assertTrue(eval.environment.hasBeautifulSoup)
+        assertTrue(eval.environment.hasRequests)
+        assertTrue(eval.environment.hasHtmlExtractorPackages)
+    }
 }

@@ -165,9 +165,18 @@ fun EngineManagerScreen(
 
             // Termux Backend Status
             item {
+                val missingRequiredPackages = !ytDlpStatus.isReady ||
+                    !ffmpegStatus.isReady ||
+                    !ffprobeStatus.isReady ||
+                    !termuxStatus.hasHtmlExtractorPackages
                 TermuxBackendCard(
                     status = termuxStatus,
+                    missingRequiredPackages = missingRequiredPackages,
+                    isMaintenanceRunning = isMaintenanceRunning,
                     onRequestPermission = onRequestRunCommandPermission,
+                    onInstallRequiredPackages = {
+                        viewModel.requestMaintenance(MaintenanceType.INSTALL_REQUIRED_PACKAGES)
+                    },
                     onOpenAppSettings = {
                         val intent = Intent(
                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -259,7 +268,10 @@ fun EngineManagerScreen(
 @Composable
 private fun TermuxBackendCard(
     status: TermuxEnvironmentStatus,
+    missingRequiredPackages: Boolean,
+    isMaintenanceRunning: Boolean,
     onRequestPermission: () -> Unit,
+    onInstallRequiredPackages: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenTermux: () -> Unit
 ) {
@@ -330,6 +342,12 @@ private fun TermuxBackendCard(
                     ok = status.allowExternalAppsConfigured == true,
                     indeterminate = status.allowExternalAppsConfigured == null
                 )
+                if (status.isConnected) {
+                    DiagnosticChip(
+                        label = "HTML Parser (bs4+requests)",
+                        ok = status.hasHtmlExtractorPackages
+                    )
+                }
             }
 
             if (!status.hasRunCommandPermission) {
@@ -347,10 +365,29 @@ private fun TermuxBackendCard(
                     }
                 }
             } else if (status.isTermuxInstalled) {
-                OutlinedButton(onClick = onOpenTermux) {
-                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Open Termux")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (status.isConnected) {
+                        FilledTonalButton(
+                            onClick = onInstallRequiredPackages,
+                            enabled = !isMaintenanceRunning && !status.isChecking,
+                            modifier = Modifier.testTag("install_required_packages_button")
+                        ) {
+                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (missingRequiredPackages) "Install Required Packages"
+                                else "Verify All Packages"
+                            )
+                        }
+                    }
+                    OutlinedButton(onClick = onOpenTermux) {
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Open Termux")
+                    }
                 }
             }
         }

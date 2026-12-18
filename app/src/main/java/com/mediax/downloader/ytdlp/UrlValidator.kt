@@ -86,8 +86,12 @@ class WebpageDiagnosticProbe(
                 if (contentType.contains("text/html") || contentType.contains("application/xhtml")) {
                     val body = resp.body?.string()?.take(256 * 1024).orEmpty().lowercase()
                     val hasVideoHint = body.contains("<video") ||
+                        body.contains("<source") ||
+                        body.contains("<iframe") ||
                         body.contains(".m3u8") ||
                         body.contains(".mpd") ||
+                        body.contains(".mp4") ||
+                        body.contains(".webm") ||
                         body.contains("og:video")
                     val hasImg = body.contains("<img") || body.contains("og:image")
                     return when {

@@ -17,6 +17,7 @@ import com.mediax.downloader.domain.UrlValidationResult
 import com.mediax.downloader.domain.VideoDownloadConfig
 import com.mediax.downloader.termux.TermuxConnectionManager
 import com.mediax.downloader.ytdlp.UrlValidator
+import com.mediax.downloader.ytdlp.WebViewMediaScanner
 import com.mediax.downloader.ytdlp.WebpageDiagnosticProbe
 import com.mediax.downloader.ytdlp.WebpageProbeCategory
 import com.mediax.downloader.ytdlp.YtDlpJsonParser
@@ -33,7 +34,8 @@ class MediaXRepository(
     val termuxManager: TermuxConnectionManager,
     val storage: PrivateMediaStorage,
     val preferences: MediaXPreferences,
-    private val webpageProbe: WebpageDiagnosticProbe = WebpageDiagnosticProbe()
+    private val webpageProbe: WebpageDiagnosticProbe = WebpageDiagnosticProbe(),
+    private val webViewScanner: WebViewMediaScanner = WebViewMediaScanner(context)
 ) {
 
     val activeDownloads: Flow<List<DownloadTaskEntity>> = dao.observeActiveDownloads()
@@ -124,30 +126,53 @@ class MediaXRepository(
                 )
             )
 
-            val (execResult, metadataJson) = termuxManager.runMetadataExtraction(url)
-            if (!execResult.isSuccess || metadataJson.isNullOrBlank()) {
-                val probeCategory = webpageProbe.inspectUrl(url)
-                val err = YtDlpJsonParser.classifyYtDlpFailure(execResult.stderr, probeCategory)
-                return@withContext ExtractionResult.Failure(
-                    sourceUrl = url,
-                    error = err,
-                    rawStdout = execResult.stdout,
-                    rawStderr = execResult.stderr
-                )
+            var (execResult, metadataJson) = termuxManager.runMetadataExtraction(url)
+            var parsed: ExtractionResult? = if (execResult.isSuccess && !metadataJson.isNullOrBlank()) {
+                YtDlpJsonParser.parseMetadata(url, metadataJson)
+            } else {
+                null
             }
 
-            val parsed = YtDlpJsonParser.parseMetadata(url, metadataJson)
-            if (parsed is ExtractionResult.Failure) {
+            // If static extraction failed or found no videos, invoke WebView JS sniffer fallback on HTML pages
+            if (parsed !is ExtractionResult.Success) {
                 val probeCategory = webpageProbe.inspectUrl(url)
-                if (probeCategory == WebpageProbeCategory.IMAGE_ONLY ||
-                    probeCategory == WebpageProbeCategory.DIRECT_IMAGE_URL
+                if (probeCategory != WebpageProbeCategory.DIRECT_IMAGE_URL &&
+                    probeCategory != WebpageProbeCategory.AUTH_OR_FORBIDDEN &&
+                    probeCategory != WebpageProbeCategory.NOT_FOUND
                 ) {
-                    return@withContext ExtractionResult.Failure(
-                        sourceUrl = url,
-                        error = MediaXError(MediaXErrorType.IMAGE_ONLY_WEBPAGE, technicalDetails = parsed.error.technicalDetails),
-                        rawStdout = parsed.rawStdout,
-                        rawStderr = parsed.rawStderr
-                    )
+                    val webViewUrls = webViewScanner.discoverMediaUrls(url)
+                    if (webViewUrls.isNotEmpty()) {
+                        val (wvExec, wvJson) = termuxManager.runMetadataExtraction(url, webViewUrls)
+                        if (wvExec.isSuccess && !wvJson.isNullOrBlank()) {
+                            execResult = wvExec
+                            metadataJson = wvJson
+                            parsed = YtDlpJsonParser.parseMetadata(url, wvJson)
+                        }
+                    }
+                }
+
+                if (parsed !is ExtractionResult.Success) {
+                    if (!execResult.isSuccess || metadataJson.isNullOrBlank()) {
+                        val err = YtDlpJsonParser.classifyYtDlpFailure(execResult.stderr, probeCategory)
+                        return@withContext ExtractionResult.Failure(
+                            sourceUrl = url,
+                            error = err,
+                            rawStdout = execResult.stdout,
+                            rawStderr = execResult.stderr
+                        )
+                    }
+                    val parseFailure = parsed as ExtractionResult.Failure
+                    if (probeCategory == WebpageProbeCategory.IMAGE_ONLY ||
+                        probeCategory == WebpageProbeCategory.DIRECT_IMAGE_URL
+                    ) {
+                        return@withContext ExtractionResult.Failure(
+                            sourceUrl = url,
+                            error = MediaXError(MediaXErrorType.IMAGE_ONLY_WEBPAGE, technicalDetails = parseFailure.error.technicalDetails),
+                            rawStdout = parseFailure.rawStdout,
+                            rawStderr = parseFailure.rawStderr
+                        )
+                    }
+                    return@withContext parseFailure
                 }
             }
             parsed
@@ -160,13 +185,13 @@ class MediaXRepository(
         item: DiscoveredMediaItem,
         config: VideoDownloadConfig
     ): Result<String> = withContext(Dispatchers.IO) {
-        val selectorResult = YtDlpJsonParser.buildFormatSelector(item, config)
-        if (selectorResult.isFailure) {
+        val specResult = YtDlpJsonParser.resolveDownloadSpec(item, config)
+        if (specResult.isFailure) {
             return@withContext Result.failure(
-                selectorResult.exceptionOrNull() ?: IllegalArgumentException("Invalid format selection")
+                specResult.exceptionOrNull() ?: IllegalArgumentException("Invalid format selection")
             )
         }
-        val (formatSelector, targetExt) = selectorResult.getOrThrow()
+        val (targetUrl, formatSelector, targetExt) = specResult.getOrThrow()
         val taskId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val resLabel = if (config.streamMode == com.mediax.downloader.domain.StreamMode.AUDIO_ONLY) {
@@ -178,7 +203,7 @@ class MediaXRepository(
         val entity = DownloadTaskEntity(
             taskId = taskId,
             title = item.title,
-            webpageUrl = item.webpageUrl,
+            webpageUrl = targetUrl,
             thumbnailUrl = item.thumbnailUrl,
             resolutionLabel = resLabel,
             streamMode = config.streamMode.name,

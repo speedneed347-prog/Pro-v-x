@@ -27,11 +27,15 @@ object YtDlpJsonParser {
             val isPlaylist = rootType == "playlist" || rootType == "multi_video" || root.has("entries")
 
             val items = mutableListOf<DiscoveredMediaItem>()
+            val seenIds = mutableSetOf<String>()
             if (isPlaylist && root.has("entries")) {
                 val entries = root.optJSONArray("entries") ?: JSONArray()
                 for (i in 0 until entries.length()) {
                     val entryObj = entries.optJSONObject(i) ?: continue
-                    parseEntry(entryObj, index = i, fallbackUrl = sourceUrl)?.let { items.add(it) }
+                    parseEntry(entryObj, index = i, fallbackUrl = sourceUrl)?.let { parsed ->
+                        val uniqueId = if (seenIds.add(parsed.entryId)) parsed.entryId else "${parsed.entryId}_$i"
+                        items.add(if (uniqueId == parsed.entryId) parsed else parsed.copy(entryId = uniqueId))
+                    }
                 }
             } else {
                 parseEntry(root, index = 0, fallbackUrl = sourceUrl)?.let { items.add(it) }
@@ -149,6 +153,7 @@ object YtDlpJsonParser {
                     f.has("filesize_approx") && !f.isNull("filesize_approx") -> f.optLong("filesize_approx").takeIf { it > 0 }
                     else -> null
                 }
+                val directUrl = f.optString("_mediax_direct_url").takeIf { it.isNotBlank() }
                 val formatId = f.optString("format_id").ifBlank { continue }
                 list.add(
                     MediaFormatOption(
@@ -163,7 +168,8 @@ object YtDlpJsonParser {
                         abrKbps = abr,
                         fileSizeBytes = size,
                         formatNote = f.optString("format_note").takeIf { it.isNotBlank() },
-                        protocol = f.optString("protocol").takeIf { it.isNotBlank() }
+                        protocol = f.optString("protocol").takeIf { it.isNotBlank() },
+                        directStreamUrl = directUrl
                     )
                 )
             }
@@ -216,22 +222,27 @@ object YtDlpJsonParser {
     }
 
     /**
-     * Builds an exact yt-dlp -f format selector without silently downgrading requested resolutions.
-     * Returns null (or failure) if the requested resolution does not exist in available formats.
+     * Resolves (targetDownloadUrl, ytDlpFormatSelector, outputContainerExt).
+     * For multi-<source> HTML <video> entries where each resolution points to a distinct stream URL,
+     * targets the exact chosen directStreamUrl with yt-dlp's best selector for that stream.
      */
-    fun buildFormatSelector(
+    fun resolveDownloadSpec(
         item: DiscoveredMediaItem,
         config: VideoDownloadConfig
-    ): Result<Pair<String, String>> {
+    ): Result<Triple<String, String, String>> {
         if (!config.customFormatId.isNullOrBlank()) {
             val chosen = item.formats.firstOrNull { it.formatId == config.customFormatId }
                 ?: return Result.failure(IllegalArgumentException("Selected custom format '${config.customFormatId}' was not found."))
+            if (!chosen.directStreamUrl.isNullOrBlank()) {
+                val sel = if (config.streamMode == StreamMode.AUDIO_ONLY) "bestaudio/best" else "bestvideo+bestaudio/best"
+                return Result.success(Triple(chosen.directStreamUrl, sel, config.container.extension))
+            }
             val selector = if (config.streamMode == StreamMode.VIDEO_AUDIO && chosen.hasVideo && !chosen.hasAudio) {
                 "${chosen.formatId}+bestaudio/best[format_id=${chosen.formatId}]"
             } else {
                 chosen.formatId
             }
-            return Result.success(selector to config.container.extension)
+            return Result.success(Triple(item.webpageUrl, selector, config.container.extension))
         }
 
         if (config.streamMode == StreamMode.AUDIO_ONLY) {
@@ -239,7 +250,8 @@ object YtDlpJsonParser {
                 return Result.failure(IllegalStateException("No audio streams are available for this media item."))
             }
             val audioExt = if (config.container.isAudioOnly) config.container.extension else OutputContainer.M4A.extension
-            return Result.success("bestaudio/best" to audioExt)
+            val directAudioSource = item.formats.firstOrNull { !it.directStreamUrl.isNullOrBlank() && it.hasAudio }?.directStreamUrl
+            return Result.success(Triple(directAudioSource ?: item.webpageUrl, "bestaudio/best", audioExt))
         }
 
         val targetRes = config.selectedResolution
@@ -261,11 +273,17 @@ object YtDlpJsonParser {
                         .thenByDescending { it.tbrKbps ?: 0.0 }
                 )
                 .firstOrNull()
-
-            if (matchingFormat == null) {
-                return Result.failure(
+                ?: return Result.failure(
                     IllegalArgumentException("Exact ${targetRes.label} format not found (height=$targetH).")
                 )
+
+            if (!matchingFormat.directStreamUrl.isNullOrBlank()) {
+                val directSel = when (config.streamMode) {
+                    StreamMode.VIDEO_ONLY -> "bestvideo/best"
+                    StreamMode.VIDEO_AUDIO -> "bestvideo+bestaudio/best"
+                    StreamMode.AUDIO_ONLY -> "bestaudio/best"
+                }
+                return Result.success(Triple(matchingFormat.directStreamUrl, directSel, config.container.extension))
             }
 
             val selector = when (config.streamMode) {
@@ -281,16 +299,31 @@ object YtDlpJsonParser {
                 }
                 StreamMode.AUDIO_ONLY -> "bestaudio"
             }
-            return Result.success(selector to config.container.extension)
+            return Result.success(Triple(item.webpageUrl, selector, config.container.extension))
         }
 
         // Best Available
+        val bestDirect = item.formats
+            .filter { it.hasVideo && !it.directStreamUrl.isNullOrBlank() }
+            .maxByOrNull { it.height ?: 0 }
+            ?.directStreamUrl
         val bestSelector = when (config.streamMode) {
             StreamMode.VIDEO_AUDIO -> "bestvideo+bestaudio/best"
-            StreamMode.VIDEO_ONLY -> "bestvideo"
+            StreamMode.VIDEO_ONLY -> "bestvideo/best"
             StreamMode.AUDIO_ONLY -> "bestaudio/best"
         }
-        return Result.success(bestSelector to config.container.extension)
+        return Result.success(Triple(bestDirect ?: item.webpageUrl, bestSelector, config.container.extension))
+    }
+
+    /**
+     * Builds an exact yt-dlp -f format selector without silently downgrading requested resolutions.
+     * Returns failure if the requested resolution does not exist in available formats.
+     */
+    fun buildFormatSelector(
+        item: DiscoveredMediaItem,
+        config: VideoDownloadConfig
+    ): Result<Pair<String, String>> {
+        return resolveDownloadSpec(item, config).map { (_, selector, ext) -> selector to ext }
     }
 
     fun classifyYtDlpFailure(
