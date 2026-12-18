@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,7 +53,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -61,9 +73,21 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.ui.theme.BannerGoldAccent
+import com.example.ui.theme.BannerNavyDeep
+import com.example.ui.theme.BannerNavyMid
+import com.example.ui.theme.BannerNeonBlue
+import com.example.ui.theme.BannerNeonCyan
+import com.example.ui.theme.BannerNeonMagenta
+import com.example.ui.theme.BannerSubtleText
+import com.example.ui.theme.BannerWhiteText
+import com.example.ui.theme.CrimsonError
+import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.EmeraldAccent
 import com.mediax.downloader.data.DownloadTaskEntity
 import com.mediax.downloader.data.DownloadTaskStatus
 import com.mediax.downloader.domain.ExtractionResult
@@ -284,6 +308,7 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeHeaderSection(
     isTermuxConnected: Boolean,
@@ -294,85 +319,254 @@ private fun HomeHeaderSection(
     onToggleAdvanced: () -> Unit,
     onStatusClick: () -> Unit
 ) {
+    val bannerBorderBrush = Brush.linearGradient(
+        colors = listOf(BannerNeonCyan, BannerNeonBlue, BannerNeonMagenta)
+    )
+    val bannerBackgroundBrush = Brush.linearGradient(
+        colors = listOf(BannerNavyDeep, BannerNavyMid, BannerNavyDeep)
+    )
+
     Card(
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_hero_banner"),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = BannerNavyDeep),
+        border = BorderStroke(2.dp, bannerBorderBrush),
+        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(bannerBackgroundBrush)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_mediax_icon_fg_1797597231852),
-                        contentDescription = "MediaX Logo",
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(MaterialTheme.shapes.small),
-                        contentScale = ContentScale.Crop
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
+                // Top bar: Engine identity badge + Simple/Advanced switch
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = BannerNeonBlue.copy(alpha = 0.28f),
+                        border = BorderStroke(1.dp, BannerNeonCyan.copy(alpha = 0.45f))
+                    ) {
                         Text(
-                            text = "MediaX",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "yt-dlp Engine • Termux Backend",
+                            text = stringResource(R.string.banner_engine_subtitle),
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            fontWeight = FontWeight.SemiBold,
+                            color = BannerSubtleText,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (isAdvancedMode) stringResource(R.string.mode_advanced) else stringResource(R.string.mode_simple),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isAdvancedMode) BannerNeonCyan else BannerSubtleText
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Switch(
+                            checked = isAdvancedMode,
+                            onCheckedChange = { onToggleAdvanced() },
+                            modifier = Modifier.testTag("mode_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = BannerNavyDeep,
+                                checkedTrackColor = BannerNeonCyan,
+                                uncheckedThumbColor = BannerSubtleText,
+                                uncheckedTrackColor = BannerNavyMid
+                            )
                         )
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = if (isAdvancedMode) stringResource(R.string.mode_advanced) else stringResource(R.string.mode_simple),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isAdvancedMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Centerpiece Hero Banner Content: Attached artwork + "Media Downloader" + Gold bolt motif + feature pills
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(96.dp)
+                            .background(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        BannerNeonCyan.copy(alpha = 0.28f),
+                                        BannerNeonMagenta.copy(alpha = 0.14f),
+                                        BannerNavyDeep.copy(alpha = 0f)
+                                    )
+                                ),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_mediax_icon_fg),
+                            contentDescription = stringResource(R.string.banner_logo_desc),
+                            modifier = Modifier
+                                .size(90.dp)
+                                .clip(MaterialTheme.shapes.medium),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(14.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.banner_brand_media),
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontSize = 25.sp,
+                                lineHeight = 27.sp
+                            ),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = BannerWhiteText
+                        )
+                        Text(
+                            text = stringResource(R.string.banner_brand_downloader),
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 21.sp,
+                                lineHeight = 24.sp
+                            ),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = BannerGoldAccent
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        // Gold lightning divider mirroring the brand emblem
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(0.92f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(2.dp)
+                                    .background(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(BannerGoldAccent.copy(alpha = 0.1f), BannerGoldAccent)
+                                        ),
+                                        shape = CircleShape
+                                    )
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = BannerGoldAccent,
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp)
+                                    .size(16.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(2.dp)
+                                    .background(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(BannerGoldAccent, BannerGoldAccent.copy(alpha = 0.1f))
+                                        ),
+                                        shape = CircleShape
+                                    )
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BannerMediaChip(
+                                icon = Icons.Rounded.PlayCircle,
+                                label = stringResource(R.string.banner_tag_video)
+                            )
+                            BannerMediaChip(
+                                icon = Icons.Rounded.MusicNote,
+                                label = stringResource(R.string.banner_tag_audio)
+                            )
+                            BannerMediaChip(
+                                icon = Icons.Rounded.Image,
+                                label = stringResource(R.string.banner_tag_photo)
+                            )
+                            BannerMediaChip(
+                                icon = Icons.Rounded.Language,
+                                label = stringResource(R.string.banner_tag_html)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StatusPill(
+                        label = if (isTermuxConnected) "Termux Connected" else "Termux Disconnected",
+                        isHealthy = isTermuxConnected,
+                        isChecking = isChecking,
+                        onClick = onStatusClick,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("termux_status_pill")
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Switch(
-                        checked = isAdvancedMode,
-                        onCheckedChange = { onToggleAdvanced() },
-                        modifier = Modifier.testTag("mode_switch")
+                    StatusPill(
+                        label = when {
+                            isChecking -> "Checking yt-dlp..."
+                            isYtDlpReady -> "yt-dlp ${ytDlpVersion ?: "Ready"}"
+                            else -> "yt-dlp Missing"
+                        },
+                        isHealthy = isYtDlpReady,
+                        isChecking = isChecking,
+                        onClick = onStatusClick,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("ytdlp_status_pill")
                     )
                 }
             }
+        }
+    }
+}
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StatusPill(
-                    label = if (isTermuxConnected) "Termux Connected" else "Termux Disconnected",
-                    isHealthy = isTermuxConnected,
-                    isChecking = isChecking,
-                    onClick = onStatusClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("termux_status_pill")
-                )
-                StatusPill(
-                    label = when {
-                        isChecking -> "Checking yt-dlp..."
-                        isYtDlpReady -> "yt-dlp ${ytDlpVersion ?: "Ready"}"
-                        else -> "yt-dlp Missing"
-                    },
-                    isHealthy = isYtDlpReady,
-                    isChecking = isChecking,
-                    onClick = onStatusClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("ytdlp_status_pill")
-                )
-            }
+@Composable
+private fun BannerMediaChip(
+    icon: ImageVector,
+    label: String
+) {
+    Surface(
+        shape = CircleShape,
+        color = BannerNeonBlue.copy(alpha = 0.25f),
+        border = BorderStroke(1.dp, BannerNeonCyan.copy(alpha = 0.35f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = BannerGoldAccent,
+                modifier = Modifier.size(12.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = BannerWhiteText,
+                fontWeight = FontWeight.Medium
+            )
         }
     }
 }
@@ -386,19 +580,19 @@ private fun StatusPill(
     modifier: Modifier = Modifier
 ) {
     val accent = when {
-        isChecking -> MaterialTheme.colorScheme.primary
-        isHealthy -> MaterialTheme.colorScheme.secondary
-        else -> MaterialTheme.colorScheme.error
+        isChecking -> ElectricCyan
+        isHealthy -> EmeraldAccent
+        else -> CrimsonError
     }
     Surface(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.heightIn(min = 48.dp),
         shape = MaterialTheme.shapes.small,
-        color = accent.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.38f))
+        color = accent.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {

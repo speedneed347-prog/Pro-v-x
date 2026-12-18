@@ -23,4 +23,12 @@
     <string name="notification_channel_downloads">MediaX Downloads</string>
     <string name="notification_channel_playback">MediaX Playback</string>
     <string name="cancel_download">Cancel</string>
+    <string name="banner_brand_media">Media</string>
+    <string name="banner_brand_downloader">Downloader</string>
+    <string name="banner_engine_subtitle">MediaX • yt-dlp + FFmpeg</string>
+    <string name="banner_tag_video">Video</string>
+    <string name="banner_tag_audio">Audio</string>
+    <string name="banner_tag_html">HTML</string>
+    <string name="banner_tag_photo">Photo</string>
+    <string name="banner_logo_desc">Media Downloader Logo</string>
 </resources>

@@ -33,3 +33,14 @@ val LightPrimary = Color(0xFF006780)
 val LightSecondary = Color(0xFF057A55)
 val LightTextPrimary = Color(0xFF0B1220)
 val LightTextSecondary = Color(0xFF475569)
+
+// Hero banner palette matching Media Downloader brand artwork
+val BannerNavyDeep = Color(0xFF020E43)
+val BannerNavyMid = Color(0xFF071B66)
+val BannerNeonCyan = Color(0xFF01F6FE)
+val BannerNeonBlue = Color(0xFF2563EB)
+val BannerNeonMagenta = Color(0xFFD946EF)
+val BannerGoldAccent = Color(0xFFFACC15)
+val BannerWhiteText = Color(0xFFFFFFFF)
+val BannerSubtleText = Color(0xFFBAE6FD)
+
