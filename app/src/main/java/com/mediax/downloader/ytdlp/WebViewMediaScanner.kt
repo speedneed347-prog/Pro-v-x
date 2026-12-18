@@ -72,6 +72,15 @@ class WebViewMediaScanner(private val context: Context) {
                             if (v.currentSrc) urls.push(v.currentSrc);
                             if (v.src) urls.push(v.src);
                             if (v.dataset && v.dataset.src) urls.push(v.dataset.src);
+                            if (v.dataset && v.dataset.videoSrc) urls.push(v.dataset.videoSrc);
+                            if (v.dataset && v.dataset.setup) {
+                                try {
+                                    var ds = JSON.parse(v.dataset.setup);
+                                    if (ds && Array.isArray(ds.sources)) {
+                                        ds.sources.forEach(function(s) { if (s && s.src) urls.push(s.src); });
+                                    }
+                                } catch (e) {}
+                            }
                         });
                         document.querySelectorAll('video source, source').forEach(function(s) {
                             if (s.src) urls.push(s.src);
@@ -83,6 +92,14 @@ class WebViewMediaScanner(private val context: Context) {
                         document.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]').forEach(function(m) {
                             if (m.content) urls.push(m.content);
                         });
+                        if (window.flashvars && typeof window.flashvars === 'object') {
+                            ['video_url', 'video_alt_url', 'video_alt_url2', 'video_alt_url3', 'video_alt_url4'].forEach(function(k) {
+                                var v = window.flashvars[k];
+                                if (typeof v === 'string' && v.indexOf('http') === 0 && v.indexOf('function/0/') === -1) {
+                                    urls.push(v);
+                                }
+                            });
+                        }
                         return JSON.stringify(urls);
                     })();
                 """.trimIndent()
@@ -111,7 +128,7 @@ class WebViewMediaScanner(private val context: Context) {
     }
 
     companion object {
-        private val VIDEO_EXT_REGEX = Regex("""\.(mp4|m3u8|mpd|webm|mov|m4v|ts)(\?|$|#)""", RegexOption.IGNORE_CASE)
+        private val VIDEO_EXT_REGEX = Regex("""(\.(mp4|m3u8|mpd|webm|mov|m4v|ts)([/?#]|$)|/get_file/)""", RegexOption.IGNORE_CASE)
         private val TRACKER_DOMAINS = listOf(
             "doubleclick.net",
             "googlesyndication.com",
@@ -122,7 +139,7 @@ class WebViewMediaScanner(private val context: Context) {
         )
 
         fun isLikelyVideoOrStreamUrl(url: String): Boolean {
-            if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+            if (!UrlValidator.isValidHttpUrl(url)) return false
             if (isIgnoredTrackerOrAsset(url)) return false
             return VIDEO_EXT_REGEX.containsMatchIn(url)
         }

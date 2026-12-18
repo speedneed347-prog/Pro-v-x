@@ -126,14 +126,17 @@ class MediaXRepository(
                 )
             )
 
-            var (execResult, metadataJson) = termuxManager.runMetadataExtraction(url)
+            val firstOutput = termuxManager.runMetadataExtraction(url)
+            var execResult = firstOutput.executionResult
+            var metadataJson = firstOutput.metadataJson
+            var verboseLog = firstOutput.verboseLog
             var parsed: ExtractionResult? = if (execResult.isSuccess && !metadataJson.isNullOrBlank()) {
-                YtDlpJsonParser.parseMetadata(url, metadataJson)
+                YtDlpJsonParser.parseMetadata(url, metadataJson, requireIdentifiedMediaUrl = true)
             } else {
                 null
             }
 
-            // If static extraction failed or found no videos, invoke WebView JS sniffer fallback on HTML pages
+            // If static extraction failed or found no videos with identified media URLs, invoke WebView JS sniffer fallback on HTML pages
             if (parsed !is ExtractionResult.Success) {
                 val probeCategory = webpageProbe.inspectUrl(url)
                 if (probeCategory != WebpageProbeCategory.DIRECT_IMAGE_URL &&
@@ -142,23 +145,34 @@ class MediaXRepository(
                 ) {
                     val webViewUrls = webViewScanner.discoverMediaUrls(url)
                     if (webViewUrls.isNotEmpty()) {
-                        val (wvExec, wvJson) = termuxManager.runMetadataExtraction(url, webViewUrls)
-                        if (wvExec.isSuccess && !wvJson.isNullOrBlank()) {
-                            execResult = wvExec
-                            metadataJson = wvJson
-                            parsed = YtDlpJsonParser.parseMetadata(url, wvJson)
+                        val wvOutput = termuxManager.runMetadataExtraction(url, webViewUrls)
+                        if (wvOutput.executionResult.isSuccess && !wvOutput.metadataJson.isNullOrBlank()) {
+                            val wvParsed = YtDlpJsonParser.parseMetadata(url, wvOutput.metadataJson, requireIdentifiedMediaUrl = true)
+                            if (wvParsed is ExtractionResult.Success) {
+                                execResult = wvOutput.executionResult
+                                metadataJson = wvOutput.metadataJson
+                                verboseLog = wvOutput.verboseLog
+                                parsed = wvParsed
+                            }
+                        } else if (!wvOutput.verboseLog.isNullOrBlank()) {
+                            verboseLog = listOfNotNull(verboseLog, wvOutput.verboseLog).joinToString("\n")
                         }
                     }
                 }
 
                 if (parsed !is ExtractionResult.Success) {
+                    val fullDiagnosticLog = listOfNotNull(
+                        verboseLog?.takeIf { it.isNotBlank() },
+                        execResult.stderr.takeIf { it.isNotBlank() && it != verboseLog }
+                    ).joinToString("\n")
+
                     if (!execResult.isSuccess || metadataJson.isNullOrBlank()) {
-                        val err = YtDlpJsonParser.classifyYtDlpFailure(execResult.stderr, probeCategory)
+                        val err = YtDlpJsonParser.classifyYtDlpFailure(fullDiagnosticLog, probeCategory)
                         return@withContext ExtractionResult.Failure(
                             sourceUrl = url,
                             error = err,
                             rawStdout = execResult.stdout,
-                            rawStderr = execResult.stderr
+                            rawStderr = fullDiagnosticLog
                         )
                     }
                     val parseFailure = parsed as ExtractionResult.Failure
@@ -167,12 +181,23 @@ class MediaXRepository(
                     ) {
                         return@withContext ExtractionResult.Failure(
                             sourceUrl = url,
-                            error = MediaXError(MediaXErrorType.IMAGE_ONLY_WEBPAGE, technicalDetails = parseFailure.error.technicalDetails),
+                            error = MediaXError(
+                                MediaXErrorType.IMAGE_ONLY_WEBPAGE,
+                                technicalDetails = fullDiagnosticLog.ifBlank { parseFailure.error.technicalDetails }
+                            ),
                             rawStdout = parseFailure.rawStdout,
-                            rawStderr = parseFailure.rawStderr
+                            rawStderr = fullDiagnosticLog
                         )
                     }
-                    return@withContext parseFailure
+                    val enrichedError = if (fullDiagnosticLog.isNotBlank() && parseFailure.error.technicalDetails.isNullOrBlank()) {
+                        parseFailure.error.copy(technicalDetails = fullDiagnosticLog)
+                    } else {
+                        parseFailure.error
+                    }
+                    return@withContext parseFailure.copy(
+                        error = enrichedError,
+                        rawStderr = fullDiagnosticLog.ifBlank { parseFailure.rawStderr }
+                    )
                 }
             }
             parsed
@@ -192,6 +217,10 @@ class MediaXRepository(
             )
         }
         val (targetUrl, formatSelector, targetExt) = specResult.getOrThrow()
+        val urlValidation = UrlValidator.validate(targetUrl)
+        if (urlValidation is UrlValidationResult.Invalid) {
+            return@withContext Result.failure(IllegalArgumentException(urlValidation.error.message))
+        }
         val taskId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val resLabel = if (config.streamMode == com.mediax.downloader.domain.StreamMode.AUDIO_ONLY) {
@@ -200,10 +229,17 @@ class MediaXRepository(
             config.selectedResolution.label
         }
 
+        if (item.webpageUrl != targetUrl && UrlValidator.isValidHttpUrl(item.webpageUrl)) {
+            context.getSharedPreferences(PREFS_TASK_HEADERS, Context.MODE_PRIVATE)
+                .edit()
+                .putString("referer_$taskId", item.webpageUrl)
+                .apply()
+        }
+
         val entity = DownloadTaskEntity(
             taskId = taskId,
             title = item.title,
-            webpageUrl = targetUrl,
+            webpageUrl = (urlValidation as UrlValidationResult.Valid).normalizedUrl,
             thumbnailUrl = item.thumbnailUrl,
             resolutionLabel = resLabel,
             streamMode = config.streamMode.name,
@@ -303,5 +339,9 @@ class MediaXRepository(
             ExistingWorkPolicy.REPLACE,
             req
         )
+    }
+
+    companion object {
+        const val PREFS_TASK_HEADERS = "mediax_task_headers"
     }
 }

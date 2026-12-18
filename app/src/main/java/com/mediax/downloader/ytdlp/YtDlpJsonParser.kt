@@ -14,7 +14,11 @@ import org.json.JSONObject
 
 object YtDlpJsonParser {
 
-    fun parseMetadata(sourceUrl: String, jsonText: String): ExtractionResult {
+    fun parseMetadata(
+        sourceUrl: String,
+        jsonText: String,
+        requireIdentifiedMediaUrl: Boolean = false
+    ): ExtractionResult {
         if (jsonText.isBlank()) {
             return ExtractionResult.Failure(
                 sourceUrl = sourceUrl,
@@ -32,13 +36,13 @@ object YtDlpJsonParser {
                 val entries = root.optJSONArray("entries") ?: JSONArray()
                 for (i in 0 until entries.length()) {
                     val entryObj = entries.optJSONObject(i) ?: continue
-                    parseEntry(entryObj, index = i, fallbackUrl = sourceUrl)?.let { parsed ->
+                    parseEntry(entryObj, index = i, fallbackUrl = sourceUrl, requireIdentifiedMediaUrl = requireIdentifiedMediaUrl)?.let { parsed ->
                         val uniqueId = if (seenIds.add(parsed.entryId)) parsed.entryId else "${parsed.entryId}_$i"
                         items.add(if (uniqueId == parsed.entryId) parsed else parsed.copy(entryId = uniqueId))
                     }
                 }
             } else {
-                parseEntry(root, index = 0, fallbackUrl = sourceUrl)?.let { items.add(it) }
+                parseEntry(root, index = 0, fallbackUrl = sourceUrl, requireIdentifiedMediaUrl = requireIdentifiedMediaUrl)?.let { items.add(it) }
             }
 
             if (items.isEmpty()) {
@@ -46,7 +50,7 @@ object YtDlpJsonParser {
                     sourceUrl = sourceUrl,
                     error = MediaXError(
                         MediaXErrorType.VIDEO_NOT_FOUND,
-                        "No downloadable video or audio formats were present in yt-dlp output."
+                        "No downloadable media URL was identified in yt-dlp output."
                     ),
                     rawStdout = jsonText
                 )
@@ -75,7 +79,8 @@ object YtDlpJsonParser {
     private fun parseEntry(
         obj: JSONObject,
         index: Int,
-        fallbackUrl: String
+        fallbackUrl: String,
+        requireIdentifiedMediaUrl: Boolean
     ): DiscoveredMediaItem? {
         val id = obj.optString("id").ifBlank { "entry_$index" }
         val title = obj.optString("title").ifBlank { "Media Item ${index + 1}" }
@@ -94,7 +99,7 @@ object YtDlpJsonParser {
         val uploader = obj.optString("uploader").takeIf { it.isNotBlank() }
         val isLive = obj.optBoolean("is_live", false)
 
-        val parsedFormats = parseFormats(obj.optJSONArray("formats"), obj)
+        val parsedFormats = parseFormats(obj.optJSONArray("formats"), obj, requireIdentifiedMediaUrl)
         val videoFormats = parsedFormats.filter { it.hasVideo }
         val audioFormats = parsedFormats.filter { it.hasAudio }
 
@@ -128,7 +133,40 @@ object YtDlpJsonParser {
         )
     }
 
-    private fun parseFormats(arr: JSONArray?, parent: JSONObject): List<MediaFormatOption> {
+    private fun isPlayableMediaUrl(candidate: String?): Boolean {
+        val u = candidate?.trim() ?: return false
+        if (!UrlValidator.isValidHttpUrl(u)) return false
+        val pathLower = u.substringBefore('?').substringBefore('#').lowercase()
+        val nonMediaExtensions = setOf(
+            ".html", ".htm", ".php", ".asp", ".aspx", ".jsp",
+            ".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".css", ".js", ".mhtml"
+        )
+        return nonMediaExtensions.none { pathLower.endsWith(it) }
+    }
+
+    private fun formatHasMediaUrl(f: JSONObject, parent: JSONObject): Boolean {
+        val direct = f.optString("_mediax_direct_url").takeIf { it.isNotBlank() }
+        val fUrl = f.optString("url").takeIf { it.isNotBlank() }
+        val manifest = f.optString("manifest_url").takeIf { it.isNotBlank() }
+        val fragBase = f.optString("fragment_base_url").takeIf { it.isNotBlank() }
+        val frags = f.optJSONArray("fragments")
+        val hasValidFrag = frags != null && frags.length() > 0 && (
+            UrlValidator.isValidHttpUrl(frags.optJSONObject(0)?.optString("url").orEmpty()) ||
+                isPlayableMediaUrl(fragBase)
+            )
+        return isPlayableMediaUrl(direct) ||
+            isPlayableMediaUrl(fUrl) ||
+            isPlayableMediaUrl(manifest) ||
+            hasValidFrag ||
+            isPlayableMediaUrl(parent.optString("url").takeIf { it.isNotBlank() }) ||
+            isPlayableMediaUrl(parent.optString("manifest_url").takeIf { it.isNotBlank() })
+    }
+
+    private fun parseFormats(
+        arr: JSONArray?,
+        parent: JSONObject,
+        requireIdentifiedMediaUrl: Boolean
+    ): List<MediaFormatOption> {
         val list = mutableListOf<MediaFormatOption>()
         if (arr != null) {
             for (i in 0 until arr.length()) {
@@ -141,6 +179,9 @@ object YtDlpJsonParser {
                     continue
                 }
                 if (vcodec == "none" && acodec == "none") {
+                    continue
+                }
+                if (requireIdentifiedMediaUrl && !formatHasMediaUrl(f, parent)) {
                     continue
                 }
                 val height = if (f.has("height") && !f.isNull("height")) f.optInt("height").takeIf { it > 0 } else null
@@ -175,7 +216,9 @@ object YtDlpJsonParser {
             }
         }
         // Fallback when single direct media URL metadata has top-level format fields without formats array
-        if (list.isEmpty() && parent.has("url")) {
+        val parentMediaUrl = parent.optString("url").takeIf { it.isNotBlank() }
+            ?: parent.optString("manifest_url").takeIf { it.isNotBlank() }
+        if (list.isEmpty() && isPlayableMediaUrl(parentMediaUrl)) {
             val ext = parent.optString("ext", "").lowercase()
             if (ext !in setOf("html", "htm", "jpg", "jpeg", "png", "webp", "gif")) {
                 val height = if (parent.has("height") && !parent.isNull("height")) parent.optInt("height").takeIf { it > 0 } else null
@@ -191,7 +234,8 @@ object YtDlpJsonParser {
                             height = height,
                             vcodec = vcodec,
                             acodec = acodec,
-                            protocol = parent.optString("protocol").takeIf { it.isNotBlank() }
+                            protocol = parent.optString("protocol").takeIf { it.isNotBlank() },
+                            directStreamUrl = parentMediaUrl
                         )
                     )
                 }
@@ -331,30 +375,56 @@ object YtDlpJsonParser {
         probeCategory: WebpageProbeCategory? = null
     ): MediaXError {
         val lower = stderr.lowercase()
+        val firstErrorLine = stderr.lineSequence()
+            .map { it.trim() }
+            .lastOrNull { it.startsWith("ERROR:", ignoreCase = true) }
+            ?: stderr.lineSequence()
+                .map { it.trim() }
+                .lastOrNull { it.isNotBlank() && !it.startsWith("[debug]") && !it.startsWith("MEDIAX_ERROR_CODE=") }
+
         return when {
-            lower.contains("drm") || lower.contains("widevine") || lower.contains("playready") || lower.contains("fairplay") ->
+            lower.contains("mediax_error_code=invalid_url") ->
+                MediaXError(MediaXErrorType.INVALID_URL, technicalDetails = stderr)
+
+            lower.contains("drm") || lower.contains("widevine") || lower.contains("playready") ||
+                lower.contains("fairplay") || lower.contains("mediax_error_code=drm_protected") ->
                 MediaXError(MediaXErrorType.DRM_PROTECTED_MEDIA, technicalDetails = stderr)
 
             lower.contains("sign in") || lower.contains("login") || lower.contains("cookies") ||
-                lower.contains("http error 401") || lower.contains("http error 403") || lower.contains("private video") ->
+                lower.contains("http error 401") || lower.contains("http error 403") || lower.contains("private video") ||
+                lower.contains("mediax_error_code=auth_required") || probeCategory == WebpageProbeCategory.AUTH_OR_FORBIDDEN ->
                 MediaXError(MediaXErrorType.AUTHENTICATION_REQUIRED, technicalDetails = stderr)
 
-            lower.contains("http error 404") || lower.contains("video unavailable") || lower.contains("not available") ->
+            lower.contains("http error 404") || lower.contains("video unavailable") || lower.contains("not available") ||
+                probeCategory == WebpageProbeCategory.NOT_FOUND ->
                 MediaXError(MediaXErrorType.VIDEO_NOT_FOUND, technicalDetails = stderr)
 
             probeCategory == WebpageProbeCategory.DIRECT_IMAGE_URL || probeCategory == WebpageProbeCategory.IMAGE_ONLY ->
                 MediaXError(MediaXErrorType.IMAGE_ONLY_WEBPAGE, technicalDetails = stderr)
 
-            lower.contains("unsupported url") || lower.contains("no video formats found") ->
-                MediaXError(MediaXErrorType.UNSUPPORTED_WEBSITE, technicalDetails = stderr)
+            lower.contains("mediax_error_code=unsupported_website") ||
+                lower.contains("unsupported url") ||
+                lower.contains("no video formats found") ||
+                lower.contains("no video could be found") ||
+                lower.contains("unable to extract") ||
+                lower.contains("no extractor") ||
+                lower.contains("site is not supported") ||
+                probeCategory == WebpageProbeCategory.HTML_NO_VIDEO ->
+                MediaXError(
+                    MediaXErrorType.UNSUPPORTED_WEBSITE,
+                    message = "This website is not supported by yt-dlp or contains no extractable video/embed streams.",
+                    technicalDetails = stderr
+                )
 
-            lower.contains("unable to resolve") || lower.contains("timed out") || lower.contains("network") || lower.contains("connection") ->
+            lower.contains("unable to resolve") || lower.contains("timed out") || lower.contains("network") ||
+                lower.contains("connection") || lower.contains("name or service not known") ||
+                probeCategory == WebpageProbeCategory.NETWORK_ERROR ->
                 MediaXError(MediaXErrorType.NETWORK_FAILURE, technicalDetails = stderr)
 
             else ->
                 MediaXError(
                     MediaXErrorType.YTDLP_EXECUTION_FAILURE,
-                    message = stderr.lines().lastOrNull { it.isNotBlank() } ?: MediaXErrorType.YTDLP_EXECUTION_FAILURE.defaultMessage,
+                    message = firstErrorLine ?: MediaXErrorType.YTDLP_EXECUTION_FAILURE.defaultMessage,
                     technicalDetails = stderr
                 )
         }

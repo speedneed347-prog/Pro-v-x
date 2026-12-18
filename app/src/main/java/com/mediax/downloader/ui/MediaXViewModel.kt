@@ -37,28 +37,28 @@ enum class MaintenanceType(
 ) {
     UPDATE_YTDLP(
         title = "Update yt-dlp",
-        description = "Authorize MediaX to update yt-dlp inside Termux and re-verify the binary version?",
-        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; if command -v python3 >/dev/null 2>&1 && python3 -m pip show yt-dlp >/dev/null 2>&1; then python3 -m pip install --upgrade yt-dlp; else pkg update -y && (pkg upgrade -y yt-dlp || pkg install -y yt-dlp); fi && yt-dlp --version"
+        description = "Authorize MediaX to update yt-dlp inside Termux using /data/data/com.termux/files/usr/bin/python3 and verify /data/data/com.termux/files/usr/bin/yt-dlp?",
+        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; PY=\"/data/data/com.termux/files/usr/bin/python3\"; YTDLP=\"/data/data/com.termux/files/usr/bin/yt-dlp\"; [ -x \"\$PY\" ] || PY=\$(command -v python3 2>/dev/null || true); if [ -n \"\$PY\" ] && \"\$PY\" -m pip --version >/dev/null 2>&1; then \"\$PY\" -m pip install --upgrade --no-cache-dir yt-dlp || \"\$PY\" -m pip install --upgrade --no-cache-dir --break-system-packages yt-dlp; elif [ -x \"\$YTDLP\" ] && \"\$YTDLP\" -U; then true; else pkg update -y && (pkg upgrade -y yt-dlp || pkg install -y yt-dlp); fi && \"\$YTDLP\" --version && \"\$PY\" -c \"import yt_dlp.version; print('py_yt_dlp=' + yt_dlp.version.__version__)\""
     ),
     REPAIR_YTDLP(
         title = "Repair yt-dlp",
-        description = "Authorize MediaX to repair missing or broken yt-dlp/Python components inside Termux without reinstalling healthy packages?",
-        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; if ! command -v python3 >/dev/null 2>&1; then pkg update -y && pkg install -y python; fi; if ! command -v yt-dlp >/dev/null 2>&1 || ! yt-dlp --version >/dev/null 2>&1; then python3 -m pip install --upgrade --force-reinstall yt-dlp || pkg install -y yt-dlp; else echo \"yt-dlp already healthy: \$(yt-dlp --version)\"; fi && yt-dlp --version"
+        description = "Authorize MediaX to repair missing or broken /data/data/com.termux/files/usr/bin/yt-dlp using the Termux Python environment?",
+        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; PY=\"/data/data/com.termux/files/usr/bin/python3\"; YTDLP=\"/data/data/com.termux/files/usr/bin/yt-dlp\"; if [ ! -x \"\$PY\" ]; then pkg update -y && pkg install -y python; fi; if [ ! -x \"\$YTDLP\" ] || ! \"\$YTDLP\" --version >/dev/null 2>&1; then \"\$PY\" -m ensurepip --upgrade >/dev/null 2>&1 || true; \"\$PY\" -m pip install --upgrade --force-reinstall --no-cache-dir yt-dlp || \"\$PY\" -m pip install --upgrade --force-reinstall --no-cache-dir --break-system-packages yt-dlp || pkg install -y yt-dlp; else echo \"yt-dlp already healthy: \$(\"\$YTDLP\" --version)\"; fi && \"\$YTDLP\" --version"
     ),
     UPDATE_FFMPEG(
         title = "Update FFmpeg & FFprobe",
         description = "Authorize MediaX to check for FFmpeg/FFprobe package updates in Termux and verify afterward?",
-        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; pkg update -y && pkg upgrade -y ffmpeg && ffmpeg -version && ffprobe -version"
+        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; pkg update -y && pkg upgrade -y ffmpeg && /data/data/com.termux/files/usr/bin/ffmpeg -version && /data/data/com.termux/files/usr/bin/ffprobe -version"
     ),
     REPAIR_FFMPEG(
         title = "Install / Repair FFmpeg & FFprobe",
         description = "Authorize MediaX to install or repair FFmpeg/FFprobe in Termux if missing or failing health check?",
-        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; if command -v ffmpeg >/dev/null 2>&1 && ffmpeg -version >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1 && ffprobe -version >/dev/null 2>&1; then echo \"FFmpeg and FFprobe are already healthy\"; else pkg update -y && pkg install -y ffmpeg; fi && ffmpeg -version && ffprobe -version"
+        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; if [ -x /data/data/com.termux/files/usr/bin/ffmpeg ] && /data/data/com.termux/files/usr/bin/ffmpeg -version >/dev/null 2>&1 && [ -x /data/data/com.termux/files/usr/bin/ffprobe ] && /data/data/com.termux/files/usr/bin/ffprobe -version >/dev/null 2>&1; then echo \"FFmpeg and FFprobe are already healthy\"; else pkg update -y && pkg install -y ffmpeg; fi && /data/data/com.termux/files/usr/bin/ffmpeg -version && /data/data/com.termux/files/usr/bin/ffprobe -version"
     ),
     INSTALL_REQUIRED_PACKAGES(
         title = "Install Required Packages",
         description = "Authorize MediaX to install any missing Termux packages needed for HTML multi-video scanning & resolution merging (python, yt-dlp, ffmpeg, beautifulsoup4, requests)? Already healthy packages will not be reinstalled.",
-        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; NEED_PKG=0; command -v python3 >/dev/null 2>&1 || NEED_PKG=1; (command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1) || NEED_PKG=1; if [ \"\$NEED_PKG\" = \"1\" ]; then pkg update -y; command -v python3 >/dev/null 2>&1 || pkg install -y python; (command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1) || pkg install -y ffmpeg; fi; if ! command -v yt-dlp >/dev/null 2>&1; then python3 -m pip install --upgrade yt-dlp || pkg install -y yt-dlp; fi; if ! python3 -c \"import bs4, requests\" >/dev/null 2>&1; then python3 -m pip install --upgrade beautifulsoup4 requests; fi; yt-dlp --version && ffmpeg -version | head -n 1 && python3 -c \"import bs4, requests; print('HTML_DEPS_OK')\""
+        shellCommand = "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.local/bin:\$PATH\"; PY=\"/data/data/com.termux/files/usr/bin/python3\"; YTDLP=\"/data/data/com.termux/files/usr/bin/yt-dlp\"; NEED_PKG=0; [ -x \"\$PY\" ] || NEED_PKG=1; ([ -x /data/data/com.termux/files/usr/bin/ffmpeg ] && [ -x /data/data/com.termux/files/usr/bin/ffprobe ]) || NEED_PKG=1; if [ \"\$NEED_PKG\" = \"1\" ]; then pkg update -y; [ -x \"\$PY\" ] || pkg install -y python; ([ -x /data/data/com.termux/files/usr/bin/ffmpeg ] && [ -x /data/data/com.termux/files/usr/bin/ffprobe ]) || pkg install -y ffmpeg; fi; if [ ! -x \"\$YTDLP\" ]; then \"\$PY\" -m pip install --upgrade --no-cache-dir yt-dlp || \"\$PY\" -m pip install --upgrade --no-cache-dir --break-system-packages yt-dlp || pkg install -y yt-dlp; fi; if ! \"\$PY\" -c \"import bs4, requests\" >/dev/null 2>&1; then \"\$PY\" -m pip install --upgrade beautifulsoup4 requests || \"\$PY\" -m pip install --upgrade --break-system-packages beautifulsoup4 requests; fi; \"\$YTDLP\" --version && /data/data/com.termux/files/usr/bin/ffmpeg -version | head -n 1 && \"\$PY\" -c \"import bs4, requests; print('HTML_DEPS_OK')\""
     )
 }
 

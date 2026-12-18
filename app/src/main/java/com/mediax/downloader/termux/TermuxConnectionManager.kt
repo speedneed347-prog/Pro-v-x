@@ -18,6 +18,8 @@ import com.mediax.downloader.domain.MediaXError
 import com.mediax.downloader.domain.MediaXErrorType
 import com.mediax.downloader.domain.TermuxEnvironmentStatus
 import com.mediax.downloader.domain.TermuxExecutionResult
+import com.mediax.downloader.domain.UrlValidationResult
+import com.mediax.downloader.ytdlp.UrlValidator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -472,16 +474,37 @@ class TermuxConnectionManager(
         }
     }
 
+    data class MetadataExtractionOutput(
+        val executionResult: TermuxExecutionResult,
+        val metadataJson: String?,
+        val verboseLog: String?
+    )
+
     suspend fun runMetadataExtraction(
         url: String,
         extraCandidateUrls: List<String> = emptyList()
-    ): Pair<TermuxExecutionResult, String?> {
+    ): MetadataExtractionOutput {
+        val validation = UrlValidator.validate(url)
+        if (validation is UrlValidationResult.Invalid) {
+            val invalidRes = TermuxExecutionResult(
+                exitCode = -1,
+                stdout = "",
+                stderr = validation.error.message,
+                internalErrorCode = ERR_INVALID_URL,
+                internalErrorMessage = validation.error.message
+            )
+            appendLog("yt-dlp URL Validation", invalidRes)
+            return MetadataExtractionOutput(invalidRes, null, validation.error.message)
+        }
+        val safeUrl = (validation as UrlValidationResult.Valid).normalizedUrl
+
         if (!_termuxStatus.value.isConnected || !_ytDlpStatus.value.isReady) {
             refreshEnvironmentAndHealth()
         }
-        val python = _termuxStatus.value.pythonPath ?: "${TermuxConstants.TERMUX_PREFIX_BIN}/python3"
-        val ytdlp = _ytDlpStatus.value.executablePath ?: "${TermuxConstants.TERMUX_PREFIX_BIN}/yt-dlp"
-        val ffprobe = _ffprobeStatus.value.executablePath ?: ""
+        val python = TermuxConstants.TERMUX_PYTHON_PATH
+        val ytdlp = TermuxConstants.TERMUX_YTDLP_PATH
+        val ffprobe = _ffprobeStatus.value.executablePath?.takeIf { it.isNotBlank() }
+            ?: TermuxConstants.TERMUX_FFPROBE_PATH
 
         LocalIpcServer().use { ipc ->
             ipc.start(scope)
@@ -491,22 +514,32 @@ class TermuxConnectionManager(
                 ipc.port.toString(),
                 ipc.token,
                 ytdlp,
-                url,
+                safeUrl,
                 ffprobe
             )
             extraCandidateUrls
-                .filter { it.startsWith("http://") || it.startsWith("https://") }
-                .take(20)
+                .mapNotNull { (UrlValidator.validate(it) as? UrlValidationResult.Valid)?.normalizedUrl }
+                .distinct()
+                .take(25)
                 .forEach { baseArgs.add(it) }
 
-            val result = executeCommand(
+            val rawResult = executeCommand(
                 commandTitle = if (extraCandidateUrls.isEmpty()) "yt-dlp Metadata Extraction" else "yt-dlp Metadata Extraction (+WebView)",
                 executablePath = python,
                 arguments = baseArgs.toTypedArray(),
                 background = true,
                 timeoutMs = 120_000L
             )
-            return result to ipc.metadataJson
+            val verbose = ipc.verboseLog?.takeIf { it.isNotBlank() }
+            val enrichedResult = if (!rawResult.isSuccess && verbose != null) {
+                rawResult.copy(stderr = verbose, stderrOriginalLength = verbose.length)
+            } else {
+                rawResult
+            }
+            if (!rawResult.isSuccess && verbose != null) {
+                appendLog("yt-dlp Verbose Extraction Log", enrichedResult)
+            }
+            return MetadataExtractionOutput(enrichedResult, ipc.metadataJson, verbose)
         }
     }
 
@@ -517,22 +550,42 @@ class TermuxConnectionManager(
         targetExtension: String,
         streamMode: String,
         destinationFile: File,
+        refererUrl: String? = null,
         onProgressEvent: suspend (IpcEvent) -> Unit
     ): Triple<TermuxExecutionResult, String?, String?> {
+        val validation = UrlValidator.validate(url)
+        if (validation is UrlValidationResult.Invalid) {
+            val invalidRes = TermuxExecutionResult(
+                exitCode = -1,
+                stdout = "",
+                stderr = validation.error.message,
+                internalErrorCode = ERR_INVALID_URL,
+                internalErrorMessage = validation.error.message
+            )
+            appendLog("yt-dlp Download URL Validation ($taskId)", invalidRes)
+            return Triple(invalidRes, null, validation.error.message)
+        }
+        val safeUrl = (validation as UrlValidationResult.Valid).normalizedUrl
+
         if (!_termuxStatus.value.isConnected || !_ytDlpStatus.value.isReady) {
             refreshEnvironmentAndHealth()
         }
-        val python = _termuxStatus.value.pythonPath ?: "${TermuxConstants.TERMUX_PREFIX_BIN}/python3"
-        val ytdlp = _ytDlpStatus.value.executablePath ?: "${TermuxConstants.TERMUX_PREFIX_BIN}/yt-dlp"
-        val ffmpeg = _ffmpegStatus.value.executablePath ?: ""
-        val ffprobe = _ffprobeStatus.value.executablePath ?: ""
+        val python = TermuxConstants.TERMUX_PYTHON_PATH
+        val ytdlp = TermuxConstants.TERMUX_YTDLP_PATH
+        val ffmpeg = _ffmpegStatus.value.executablePath?.takeIf { it.isNotBlank() }
+            ?: TermuxConstants.TERMUX_FFMPEG_PATH
+        val ffprobe = _ffprobeStatus.value.executablePath?.takeIf { it.isNotBlank() }
+            ?: TermuxConstants.TERMUX_FFPROBE_PATH
+        val safeReferer = refererUrl
+            ?.let { (UrlValidator.validate(it) as? UrlValidationResult.Valid)?.normalizedUrl }
+            .orEmpty()
 
         LocalIpcServer(
             destinationFile = destinationFile,
             onEvent = onProgressEvent
         ).use { ipc ->
             ipc.start(scope)
-            val result = executeCommand(
+            val rawResult = executeCommand(
                 commandTitle = "yt-dlp Download ($taskId)",
                 executablePath = python,
                 arguments = arrayOf(
@@ -544,15 +597,22 @@ class TermuxConnectionManager(
                     ffmpeg,
                     ffprobe,
                     taskId,
-                    url,
+                    safeUrl,
                     formatSelector,
                     targetExtension,
-                    streamMode
+                    streamMode,
+                    safeReferer
                 ),
                 background = true,
                 timeoutMs = 30 * 60 * 1000L
             )
-            return Triple(result, ipc.ffprobeJson, ipc.uploadError)
+            val verbose = ipc.verboseLog?.takeIf { it.isNotBlank() }
+            val finalResult = if (!rawResult.isSuccess && verbose != null) {
+                rawResult.copy(stderr = verbose, stderrOriginalLength = verbose.length)
+            } else {
+                rawResult
+            }
+            return Triple(finalResult, ipc.ffprobeJson, ipc.uploadError)
         }
     }
 
@@ -582,8 +642,8 @@ class TermuxConnectionManager(
     private fun appendLog(title: String, result: TermuxExecutionResult) {
         val entry = CommandLogEntry(
             commandTitle = title,
-            stdout = result.stdout.take(4000),
-            stderr = result.stderr.take(4000),
+            stdout = result.stdout.take(16000),
+            stderr = result.stderr.take(16000),
             exitCode = result.exitCode,
             internalErrorCode = result.internalErrorCode,
             internalErrorMessage = result.internalErrorMessage
@@ -606,7 +666,9 @@ class TermuxConnectionManager(
         const val ERR_TIMEOUT = -14
         const val ERR_SERVICE_UNAVAILABLE = -15
         const val ERR_BACKGROUND_START_BLOCKED = -16
+        const val ERR_INVALID_URL = -17
 
+        private val YTDLP_CALVER_REGEX = Regex("""\b(20\d{2}\.\d{2}\.\d{2}(?:\.[a-zA-Z0-9]+)*)\b""")
         private val FFMPEG_VERSION_REGEX = Regex("""(?:^|\s)ffmpeg\s+version\s+([^\s]+)""", RegexOption.IGNORE_CASE)
         private val FFPROBE_VERSION_REGEX = Regex("""(?:^|\s)ffprobe\s+version\s+([^\s]+)""", RegexOption.IGNORE_CASE)
 
@@ -623,12 +685,22 @@ class TermuxConnectionManager(
             return map
         }
 
-        fun extractCleanVersion(target: EngineProbeTarget, rawFirstLine: String?): String? {
-            val trimmed = rawFirstLine?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        fun extractCleanVersion(target: EngineProbeTarget, rawOutput: String?): String? {
+            val raw = rawOutput?.trim()?.takeIf { it.isNotBlank() } ?: return null
             return when (target) {
-                EngineProbeTarget.YTDLP -> trimmed
-                EngineProbeTarget.FFMPEG -> FFMPEG_VERSION_REGEX.find(trimmed)?.groupValues?.getOrNull(1) ?: trimmed
-                EngineProbeTarget.FFPROBE -> FFPROBE_VERSION_REGEX.find(trimmed)?.groupValues?.getOrNull(1) ?: trimmed
+                EngineProbeTarget.YTDLP -> {
+                    YTDLP_CALVER_REGEX.find(raw)?.groupValues?.getOrNull(1)
+                        ?: raw.lineSequence()
+                            .map { it.trim() }
+                            .lastOrNull { line ->
+                                line.isNotBlank() &&
+                                    !line.startsWith("WARNING", ignoreCase = true) &&
+                                    !line.startsWith("DeprecationWarning", ignoreCase = true) &&
+                                    !line.contains("traceback", ignoreCase = true)
+                            }
+                }
+                EngineProbeTarget.FFMPEG -> FFMPEG_VERSION_REGEX.find(raw)?.groupValues?.getOrNull(1) ?: raw
+                EngineProbeTarget.FFPROBE -> FFPROBE_VERSION_REGEX.find(raw)?.groupValues?.getOrNull(1) ?: raw
             }
         }
 

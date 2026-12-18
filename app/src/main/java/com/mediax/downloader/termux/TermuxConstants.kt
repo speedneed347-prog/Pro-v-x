@@ -16,6 +16,10 @@ object TermuxConstants {
     const val TERMUX_PREFIX_BIN = "/data/data/com.termux/files/usr/bin"
     const val TERMUX_HOME = "/data/data/com.termux/files/home"
     const val TERMUX_SH_PATH = "$TERMUX_PREFIX_BIN/sh"
+    const val TERMUX_PYTHON_PATH = "$TERMUX_PREFIX_BIN/python3"
+    const val TERMUX_YTDLP_PATH = "$TERMUX_PREFIX_BIN/yt-dlp"
+    const val TERMUX_FFMPEG_PATH = "$TERMUX_PREFIX_BIN/ffmpeg"
+    const val TERMUX_FFPROBE_PATH = "$TERMUX_PREFIX_BIN/ffprobe"
 
     const val RESULT_BUNDLE = "result"
     const val RESULT_STDOUT = "stdout"

@@ -393,4 +393,86 @@ class YtDlpPipelineUnitTest {
         assertTrue(eval.environment.hasRequests)
         assertTrue(eval.environment.hasHtmlExtractorPackages)
     }
+
+    @Test
+    fun termuxConstantsAndVersionParser_enforceExactYtDlpAndCleanWarnings() {
+        assertEquals("/data/data/com.termux/files/usr/bin/yt-dlp", TermuxConstants.TERMUX_YTDLP_PATH)
+        assertEquals("/data/data/com.termux/files/usr/bin/python3", TermuxConstants.TERMUX_PYTHON_PATH)
+
+        val noisyOutput = "WARNING: Python 3.11 deprecation notice\n2026.12.12"
+        assertEquals(
+            "2026.12.12",
+            TermuxConnectionManager.extractCleanVersion(EngineProbeTarget.YTDLP, noisyOutput)
+        )
+    }
+
+    @Test
+    fun strictUrlValidationAndMediaUrlGuard_blockInvalidUrlsAndEmptyMediaEntries() {
+        assertTrue(UrlValidator.validate("ftp://example.com/video.mp4") is UrlValidationResult.Invalid)
+        assertTrue(UrlValidator.validate("javascript:alert(1)") is UrlValidationResult.Invalid)
+        assertTrue(UrlValidator.validate("https://bad host.com/video.mp4") is UrlValidationResult.Invalid)
+        assertTrue(UrlValidator.validate("https://example..com/v") is UrlValidationResult.Invalid)
+        assertTrue(UrlValidator.validate("https://cdn.example.com/get_file/1/vid.mp4?rnd=1") is UrlValidationResult.Valid)
+
+        // Entry with formats that have NO media URLs must NEVER return ExtractionResult.Success when strict check is active
+        val missingMediaUrlJson = """
+            {
+              "id": "empty1",
+              "title": "Fake Entry Without Media URL",
+              "webpage_url": "https://example.com/page.html",
+              "formats": [
+                {"format_id": "0", "ext": "mp4", "height": 720, "vcodec": "h264", "acodec": "aac"}
+              ]
+            }
+        """.trimIndent()
+        val rejected = YtDlpJsonParser.parseMetadata(
+            sourceUrl = "https://example.com/page.html",
+            jsonText = missingMediaUrlJson,
+            requireIdentifiedMediaUrl = true
+        )
+        assertTrue(rejected is ExtractionResult.Failure)
+
+        // Entry with real identified media URL passes strict check
+        val validMediaUrlJson = """
+            {
+              "id": "ok1",
+              "title": "KVS Direct Stream",
+              "webpage_url": "https://example.com/videos/123/",
+              "formats": [
+                {
+                  "format_id": "html_0_0_720",
+                  "ext": "mp4",
+                  "height": 720,
+                  "vcodec": "h264",
+                  "acodec": "aac",
+                  "_mediax_direct_url": "https://cdn.example.com/get_file/1/abc/720p.mp4"
+                }
+              ]
+            }
+        """.trimIndent()
+        val accepted = YtDlpJsonParser.parseMetadata(
+            sourceUrl = "https://example.com/videos/123/",
+            jsonText = validMediaUrlJson,
+            requireIdentifiedMediaUrl = true
+        )
+        assertTrue(accepted is ExtractionResult.Success)
+    }
+
+    @Test
+    fun errorClassifier_detectsUnsupportedWebsitesAndPreservesVerboseLogs() {
+        val verboseStderr = """
+            [debug] Command-line config: ['-v', '--dump-single-json']
+            [debug] Encodings: locale UTF-8, fs utf-8
+            ERROR: [generic] Unable to extract HTML5 video; please report this issue
+            MEDIAX_ERROR_CODE=UNSUPPORTED_WEBSITE
+        """.trimIndent()
+
+        val err = YtDlpJsonParser.classifyYtDlpFailure(
+            stderr = verboseStderr,
+            probeCategory = WebpageProbeCategory.HTML_NO_VIDEO
+        )
+        assertEquals(MediaXErrorType.UNSUPPORTED_WEBSITE, err.type)
+        assertTrue(err.technicalDetails!!.contains("[debug] Command-line config"))
+        assertTrue(err.message.contains("not supported", ignoreCase = true))
+    }
 }

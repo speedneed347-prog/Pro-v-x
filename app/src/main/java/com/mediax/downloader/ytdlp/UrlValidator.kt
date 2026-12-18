@@ -3,19 +3,24 @@ package com.mediax.downloader.ytdlp
 import com.mediax.downloader.domain.MediaXError
 import com.mediax.downloader.domain.MediaXErrorType
 import com.mediax.downloader.domain.UrlValidationResult
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.net.URI
 import java.util.concurrent.TimeUnit
 
 object UrlValidator {
 
     private val urlRegex = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
+    private val controlCharRegex = Regex("""[\u0000-\u001F\u007F]""")
 
     fun extractFirstUrl(rawText: String): String {
         val trimmed = rawText.trim()
         val match = urlRegex.find(trimmed)
         return (match?.value ?: trimmed).trimEnd('.', ',', ';', ')')
+    }
+
+    fun isValidHttpUrl(rawUrl: String): Boolean {
+        return validate(rawUrl) is UrlValidationResult.Valid
     }
 
     fun validate(rawInput: String): UrlValidationResult {
@@ -25,28 +30,46 @@ object UrlValidator {
                 MediaXError(MediaXErrorType.INVALID_URL, "Please enter or paste a webpage or media URL.")
             )
         }
-        return try {
-            val uri = URI(candidate)
-            val scheme = uri.scheme?.lowercase()
-            val host = uri.host
-            if ((scheme != "http" && scheme != "https") || host.isNullOrBlank() || !host.contains(".")) {
-                UrlValidationResult.Invalid(
-                    MediaXError(
-                        MediaXErrorType.INVALID_URL,
-                        "Only valid http:// or https:// URLs with a domain name are supported."
-                    )
-                )
-            } else {
-                UrlValidationResult.Valid(candidate)
-            }
-        } catch (e: Exception) {
-            UrlValidationResult.Invalid(
+        if (controlCharRegex.containsMatchIn(candidate) || candidate.any { it.isWhitespace() }) {
+            return UrlValidationResult.Invalid(
+                MediaXError(MediaXErrorType.INVALID_URL, "URL contains invalid whitespace or control characters.")
+            )
+        }
+
+        val lower = candidate.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return UrlValidationResult.Invalid(
                 MediaXError(
                     MediaXErrorType.INVALID_URL,
-                    "Malformed URL: ${e.message ?: "unable to parse"}"
+                    "Only valid http:// or https:// URLs are supported before passing to yt-dlp."
                 )
             )
         }
+
+        val parsed = candidate.toHttpUrlOrNull()
+            ?: return UrlValidationResult.Invalid(
+                MediaXError(
+                    MediaXErrorType.INVALID_URL,
+                    "Malformed URL: unable to parse scheme, host, or path."
+                )
+            )
+
+        val host = parsed.host
+        val isValidHost = host.isNotBlank() &&
+            !host.startsWith(".") &&
+            !host.endsWith(".") &&
+            !host.contains("..") &&
+            host.contains(".")
+        if (!isValidHost) {
+            return UrlValidationResult.Invalid(
+                MediaXError(
+                    MediaXErrorType.INVALID_URL,
+                    "URL must include a valid public domain name (e.g. https://example.com)."
+                )
+            )
+        }
+
+        return UrlValidationResult.Valid(candidate)
     }
 }
 

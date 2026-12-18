@@ -22,6 +22,7 @@ import com.mediax.downloader.domain.MediaXErrorType
 import com.mediax.downloader.domain.ProcessorCategory
 import com.mediax.downloader.domain.ProcessorStatus
 import com.mediax.downloader.domain.StreamMode
+import com.mediax.downloader.data.MediaXRepository
 import com.mediax.downloader.ytdlp.YtDlpJsonParser
 import java.util.UUID
 
@@ -134,6 +135,8 @@ class DownloadPipelineWorker(
         )
 
         val destFile = storage.createDestinationFile(taskId, task.title, task.containerExt)
+        val headerPrefs = applicationContext.getSharedPreferences(MediaXRepository.PREFS_TASK_HEADERS, Context.MODE_PRIVATE)
+        val refererUrl = headerPrefs.getString("referer_$taskId", null)
 
         val (execResult, ffprobeJson, uploadError) = termux.runDownloadPipeline(
             taskId = taskId,
@@ -141,7 +144,8 @@ class DownloadPipelineWorker(
             formatSelector = task.formatSelector,
             targetExtension = task.containerExt,
             streamMode = task.streamMode,
-            destinationFile = destFile
+            destinationFile = destFile,
+            refererUrl = refererUrl
         ) { event ->
             val currentTask = dao.getDownloadTask(taskId)
             if (currentTask?.status == DownloadTaskStatus.CANCELLED.name ||
@@ -218,6 +222,7 @@ class DownloadPipelineWorker(
 
         if (!execResult.isSuccess || !uploadError.isNullOrBlank()) {
             storage.deletePrivateFile(destFile.absolutePath)
+            headerPrefs.edit().remove("referer_$taskId").apply()
             val err = YtDlpJsonParser.classifyYtDlpFailure(
                 stderr = listOfNotNull(execResult.stderr, uploadError).joinToString("\n")
             )
@@ -238,6 +243,7 @@ class DownloadPipelineWorker(
         val probe = FfprobeParser.parse(ffprobeJson)
         if (!fileReady || probe == null || !probe.isValid) {
             storage.deletePrivateFile(destFile.absolutePath)
+            headerPrefs.edit().remove("referer_$taskId").apply()
             val err = MediaXError(MediaXErrorType.FILE_VERIFICATION_FAILURE)
             dao.clearProcessorsForTask(taskId)
             dao.upsertDownloadTask(
@@ -305,6 +311,7 @@ class DownloadPipelineWorker(
         )
 
         // Remove finished processor entries so Running Processors returns cleanly to active-only state
+        headerPrefs.edit().remove("referer_$taskId").apply()
         dao.clearProcessorsForTask(taskId)
         return Result.success()
     }

@@ -48,6 +48,10 @@ class LocalIpcServer(
         private set
 
     @Volatile
+    var verboseLog: String? = null
+        private set
+
+    @Volatile
     var ffprobeJson: String? = null
         private set
 
@@ -124,6 +128,11 @@ class LocalIpcServer(
 
                 "/metadata" -> {
                     metadataJson = readExactBytes(input, contentLength).toString(Charsets.UTF_8)
+                    writeHttpResponse(s, 200, "OK")
+                }
+
+                "/verbose_log" -> {
+                    verboseLog = readExactBytes(input, contentLength).toString(Charsets.UTF_8)
                     writeHttpResponse(s, 200, "OK")
                 }
 
