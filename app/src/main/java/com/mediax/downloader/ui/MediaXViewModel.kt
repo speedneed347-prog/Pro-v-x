@@ -223,20 +223,6 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setExecutionRuntimeMode(mode: ExecutionRuntimeMode) {
-        if (executionRuntimeMode.value == mode) return
-        viewModelScope.launch {
-            repository.setExecutionRuntimeMode(mode)
-            _uiError.value = null
-            if (mode == ExecutionRuntimeMode.NATIVE) {
-                container.runtimeManager.refreshState()
-                _snackbarEvents.tryEmit("Switched to Native Runtime (bundled ARM64)")
-            } else {
-                _snackbarEvents.tryEmit("Switched to Termux Backend")
-            }
-        }
-    }
-
     fun scanWebpage() {
         val currentUrl = _urlInput.value
         viewModelScope.launch {

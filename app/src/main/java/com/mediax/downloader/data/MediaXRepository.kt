@@ -104,9 +104,8 @@ class MediaXRepository(
         try {
             val runtimeMode = preferences.executionRuntimeMode.first()
             val useNative = runtimeMode == ExecutionRuntimeMode.NATIVE
-
-            if (useNative) {
-                val engine = nativeMediaEngine
+            val activeNativeEngine = if (useNative) {
+                nativeMediaEngine
                     ?: return@withContext ExtractionResult.Failure(
                         sourceUrl = url,
                         error = MediaXError(
@@ -115,7 +114,12 @@ class MediaXRepository(
                             recoveryAction = "Switch back to Termux backend."
                         )
                     )
-                val issue = engine.ensureReady(requireFfmpeg = false)
+            } else {
+                null
+            }
+
+            if (activeNativeEngine != null) {
+                val issue = activeNativeEngine.ensureReady(requireFfmpeg = false)
                 if (issue != null) {
                     return@withContext ExtractionResult.Failure(sourceUrl = url, error = issue.error)
                 }
@@ -159,8 +163,8 @@ class MediaXRepository(
                 )
             )
 
-            val firstOutput = if (useNative) {
-                nativeMediaEngine!!.runMetadataExtraction(url)
+            val firstOutput = if (activeNativeEngine != null) {
+                activeNativeEngine.runMetadataExtraction(url)
             } else {
                 termuxManager.runMetadataExtraction(url)
             }
@@ -182,8 +186,8 @@ class MediaXRepository(
                 ) {
                     val webViewUrls = webViewScanner.discoverMediaUrls(url)
                     if (webViewUrls.isNotEmpty()) {
-                        val wvOutput = if (useNative) {
-                            nativeMediaEngine!!.runMetadataExtraction(url, webViewUrls)
+                        val wvOutput = if (activeNativeEngine != null) {
+                            activeNativeEngine.runMetadataExtraction(url, webViewUrls)
                         } else {
                             termuxManager.runMetadataExtraction(url, webViewUrls)
                         }

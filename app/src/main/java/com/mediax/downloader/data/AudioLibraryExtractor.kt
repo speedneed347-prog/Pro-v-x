@@ -67,8 +67,8 @@ object AudioLibraryExtractor {
 
     fun existingAudioSourceIds(allItems: List<MediaLibraryEntity>): Set<String> {
         return allItems
-            .filter { it.mediaType == LibraryMediaType.AUDIO.name && !it.sourceMediaId.isNullOrBlank() }
-            .mapTo(hashSetOf()) { it.sourceMediaId!! }
+            .filter { it.mediaType == LibraryMediaType.AUDIO.name }
+            .mapNotNullTo(hashSetOf()) { item -> item.sourceMediaId?.takeIf { it.isNotBlank() } }
     }
 
     fun isLinkedAudioCopy(item: MediaLibraryEntity, allItems: List<MediaLibraryEntity>): Boolean {

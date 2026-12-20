@@ -909,9 +909,11 @@ class RuntimePackageManager(
         if (pkgId == RuntimePackageId.YTDLP && local.exists() && local.isFile && local.length() > 0L) {
             val info = RuntimeBinaryValidator.inspectBinary(local, computeHash = false)
             val pythonBundled = paths.bundledLibraryFile(RuntimePackageId.PYTHON).let { it.exists() && it.canExecute() }
-            val hasUpdate = !previous?.installedVersion.isNullOrBlank() &&
-                !previous?.latestKnownVersion.isNullOrBlank() &&
-                previous?.installedVersion?.trim()?.removePrefix("v") != previous?.latestKnownVersion?.trim()?.removePrefix("v")
+            val installedVer = previous?.installedVersion
+            val latestVer = previous?.latestKnownVersion
+            val hasUpdate = !installedVer.isNullOrBlank() &&
+                !latestVer.isNullOrBlank() &&
+                installedVer.trim().removePrefix("v") != latestVer.trim().removePrefix("v")
 
             val status = when {
                 previous?.status == RuntimePackageStatus.VERIFICATION_FAILED -> RuntimePackageStatus.VERIFICATION_FAILED
