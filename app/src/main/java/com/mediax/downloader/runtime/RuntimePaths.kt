@@ -23,6 +23,8 @@ class RuntimePaths(private val context: Context) {
 
     val manifestFile: File get() = File(manifestsDir, "runtime_manifest.json")
     val logFile: File get() = File(logsDir, "runtime.log")
+    val pythonStdlibDir: File get() = File(packagesDir, "python-stdlib")
+    val caCertFile: File get() = File(configDir, "cacert.pem")
     val nativeLibraryDirPath: String
         get() = context.applicationInfo?.nativeLibraryDir.orEmpty()
 
@@ -96,6 +98,9 @@ class RuntimePaths(private val context: Context) {
                     put("sha256", rec.sha256 ?: JSONObject.NULL)
                     put("sha256Verified", rec.sha256Verified)
                     put("architecture", rec.architecture ?: JSONObject.NULL)
+                    put("elfInterpreter", rec.elfInterpreter ?: JSONObject.NULL)
+                    put("isAndroidBionicCompatible", rec.isAndroidBionicCompatible ?: JSONObject.NULL)
+                    put("is16KbPageAligned", rec.is16KbPageAligned ?: JSONObject.NULL)
                     put("sizeBytes", rec.sizeBytes)
                     put("resolvedPath", rec.resolvedPath ?: JSONObject.NULL)
                     put("sourceUrl", rec.sourceUrl ?: JSONObject.NULL)
@@ -141,6 +146,9 @@ class RuntimePaths(private val context: Context) {
                             sha256 = obj.optNullableString("sha256"),
                             sha256Verified = obj.optBoolean("sha256Verified", false),
                             architecture = obj.optNullableString("architecture"),
+                            elfInterpreter = obj.optNullableString("elfInterpreter"),
+                            isAndroidBionicCompatible = if (obj.has("isAndroidBionicCompatible") && !obj.isNull("isAndroidBionicCompatible")) obj.optBoolean("isAndroidBionicCompatible") else null,
+                            is16KbPageAligned = if (obj.has("is16KbPageAligned") && !obj.isNull("is16KbPageAligned")) obj.optBoolean("is16KbPageAligned") else null,
                             sizeBytes = obj.optLong("sizeBytes", 0L),
                             resolvedPath = obj.optNullableString("resolvedPath"),
                             sourceUrl = obj.optNullableString("sourceUrl"),

@@ -25,18 +25,28 @@ class RuntimePackageWorker(
             when (action) {
                 ACTION_INSTALL -> {
                     if (pkgId != null) {
-                        manager.installOrUpdatePackage(pkgId, forceReinstall = false)
+                        val res = manager.installOrUpdatePackage(pkgId, forceReinstall = false)
+                        if (res.isFailure) return Result.failure()
                     } else {
                         manager.installDependencies()
                     }
                 }
                 ACTION_REINSTALL -> {
-                    if (pkgId != null) manager.installOrUpdatePackage(pkgId, forceReinstall = true)
+                    if (pkgId != null) {
+                        val res = manager.installOrUpdatePackage(pkgId, forceReinstall = true)
+                        if (res.isFailure) return Result.failure()
+                    }
                 }
                 ACTION_UPDATE_ALL -> manager.updateAll()
                 ACTION_VERIFY_ALL -> manager.verifyAll()
                 ACTION_REPAIR -> manager.repairRuntime()
                 ACTION_INSTALL_DEPS -> manager.installDependencies()
+                ACTION_CHECK_GITHUB -> {
+                    val report = manager.checkGitHubConnection()
+                    if (!report.isHealthy) return Result.failure()
+                }
+                ACTION_CHECK_COMPAT -> manager.checkBinaryCompatibility()
+                else -> return Result.failure()
             }
             Result.success()
         } catch (_: Exception) {
@@ -54,6 +64,8 @@ class RuntimePackageWorker(
         const val ACTION_VERIFY_ALL = "verify_all"
         const val ACTION_REPAIR = "repair"
         const val ACTION_INSTALL_DEPS = "install_deps"
+        const val ACTION_CHECK_GITHUB = "check_github"
+        const val ACTION_CHECK_COMPAT = "check_compat"
 
         fun enqueue(context: Context, action: String, packageId: RuntimePackageId? = null) {
             val req = OneTimeWorkRequestBuilder<RuntimePackageWorker>()

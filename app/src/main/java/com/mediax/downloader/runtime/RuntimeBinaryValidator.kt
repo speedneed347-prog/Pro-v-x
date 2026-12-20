@@ -2,11 +2,17 @@ package com.mediax.downloader.runtime
 
 import java.io.File
 import java.io.FileInputStream
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 
 object RuntimeBinaryValidator {
 
     private const val STREAM_BUFFER_SIZE = 64 * 1024
+    private const val PT_LOAD = 1
+    private const val PT_INTERP = 3
+    private const val ET_EXEC = 2
+    private const val ET_DYN = 3
+    private const val PAGE_SIZE_16KB = 16_384L
 
     fun computeSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -47,8 +53,9 @@ object RuntimeBinaryValidator {
     }
 
     /**
-     * Inspects a file's actual header bytes to determine format (ELF, Python zipapp, script)
-     * and ELF machine architecture without executing the file.
+     * Inspects a file's actual header bytes and ELF program headers (PT_INTERP, PT_LOAD)
+     * to determine binary format, ABI, PIE status, Android Bionic vs Linux glibc compatibility,
+     * and Android 15 16KB page-alignment without executing the file or calling System.loadLibrary().
      */
     fun inspectBinary(file: File, computeHash: Boolean = true): BinaryInspectionResult {
         if (!file.exists() || !file.isFile) {
@@ -59,7 +66,7 @@ object RuntimeBinaryValidator {
             )
         }
         val size = file.length()
-        val header = ByteArray(24)
+        val header = ByteArray(64)
         val readCount = runCatching {
             FileInputStream(file).use { it.read(header) }
         }.getOrDefault(0)
@@ -73,12 +80,10 @@ object RuntimeBinaryValidator {
             header[3] == 'F'.code.toByte()
         ) {
             val elfClass = header[4].toInt() and 0xFF
+            val is64Bit = elfClass == 2
             val isLittleEndian = (header[5].toInt() and 0xFF) == 1
-            val machine = if (isLittleEndian) {
-                (header[18].toInt() and 0xFF) or ((header[19].toInt() and 0xFF) shl 8)
-            } else {
-                ((header[18].toInt() and 0xFF) shl 8) or (header[19].toInt() and 0xFF)
-            }
+            val eType = readU16(header, 16, isLittleEndian)
+            val machine = readU16(header, 18, isLittleEndian)
             val arch = when (machine) {
                 183 -> "arm64-v8a"
                 40 -> "armeabi-v7a"
@@ -86,15 +91,100 @@ object RuntimeBinaryValidator {
                 3 -> "x86"
                 else -> "elf-machine-$machine"
             }
+            val elfTypeLabel = when (eType) {
+                ET_DYN -> "ET_DYN (PIE/Shared)"
+                ET_EXEC -> "ET_EXEC (Non-PIE)"
+                else -> "ELF type $eType"
+            }
+            val isPieOrShared = eType == ET_DYN
+
+            // Parse program headers if full ELF header is present
+            var interp: String? = null
+            var minLoadAlign: Long? = null
+            if ((is64Bit && readCount >= 56) || (!is64Bit && readCount >= 44)) {
+                runCatching {
+                    RandomAccessFile(file, "r").use { raf ->
+                        val phOff = if (is64Bit) readU64(header, 32, isLittleEndian) else readU32(header, 28, isLittleEndian)
+                        val phEntSize = if (is64Bit) readU16(header, 54, isLittleEndian) else readU16(header, 42, isLittleEndian)
+                        val phNum = if (is64Bit) readU16(header, 56, isLittleEndian) else readU16(header, 44, isLittleEndian)
+
+                        if (phOff > 0L && phEntSize >= 32 && phNum in 1..64 && phOff + phEntSize.toLong() * phNum <= size) {
+                            val phBuf = ByteArray(phEntSize)
+                            for (i in 0 until phNum) {
+                                raf.seek(phOff + i.toLong() * phEntSize)
+                                val got = raf.read(phBuf)
+                                if (got < 32) break
+                                val pType = readU32(phBuf, 0, isLittleEndian).toInt()
+                                if (pType == PT_INTERP) {
+                                    val pOffset = if (is64Bit) readU64(phBuf, 8, isLittleEndian) else readU32(phBuf, 4, isLittleEndian)
+                                    val pFileSz = if (is64Bit) readU64(phBuf, 32, isLittleEndian) else readU32(phBuf, 16, isLittleEndian)
+                                    if (pOffset >= 0 && pFileSz in 1..256 && pOffset + pFileSz <= size) {
+                                        val iBuf = ByteArray(pFileSz.toInt())
+                                        raf.seek(pOffset)
+                                        val iRead = raf.read(iBuf)
+                                        if (iRead > 0) {
+                                            interp = String(iBuf, 0, iRead, Charsets.US_ASCII)
+                                                .substringBefore('\u0000')
+                                                .trim()
+                                        }
+                                    }
+                                } else if (pType == PT_LOAD && ((is64Bit && got >= 56) || (!is64Bit && got >= 32))) {
+                                    val pAlign = if (is64Bit) readU64(phBuf, 48, isLittleEndian) else readU32(phBuf, 28, isLittleEndian)
+                                    if (pAlign > 0L) {
+                                        minLoadAlign = if (minLoadAlign == null) pAlign else minOf(minLoadAlign!!, pAlign)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val isAndroidBionic = when {
+                interp == null && (isPieOrShared || eType == ET_EXEC) && ((is64Bit && readCount >= 56) || (!is64Bit && readCount >= 44)) ->
+                    true // Static ELF without glibc interpreter
+                interp?.startsWith("/system/bin/linker") == true -> true
+                interp?.contains("ld-linux", ignoreCase = true) == true -> false
+                interp?.contains("ld-musl", ignoreCase = true) == true -> false
+                interp != null -> false
+                else -> null
+            }
+
+            val is16KbAligned = minLoadAlign?.let { it >= PAGE_SIZE_16KB }
+
+            val detail = buildString {
+                append("ELF ${if (is64Bit) "64-bit" else "32-bit"} ($arch, $elfTypeLabel)")
+                if (interp != null) {
+                    append(", interp=$interp")
+                } else if (isAndroidBionic == true) {
+                    append(", static ELF")
+                }
+                when (isAndroidBionic) {
+                    true -> append(" [Android compatible]")
+                    false -> append(" [INCOMPATIBLE: non-Bionic libc]")
+                    null -> Unit
+                }
+                if (is16KbAligned == false) {
+                    append(" [4KB align]")
+                } else if (is16KbAligned == true) {
+                    append(" [16KB aligned]")
+                }
+            }
+
             return BinaryInspectionResult(
                 format = BinaryFormat.ELF,
                 architecture = arch,
-                is64Bit = elfClass == 2,
+                is64Bit = is64Bit,
+                elfType = elfTypeLabel,
+                elfInterpreter = interp,
+                isPieOrShared = isPieOrShared,
+                isAndroidBionicCompatible = isAndroidBionic,
+                is16KbPageAligned = is16KbAligned,
                 isReadable = file.canRead(),
                 isExecutableFlagSet = file.canExecute(),
                 sizeBytes = size,
                 sha256 = sha,
-                detail = "ELF ${if (elfClass == 2) "64-bit" else "32-bit"} ($arch)"
+                detail = detail
             )
         }
 
@@ -111,7 +201,7 @@ object RuntimeBinaryValidator {
                 isExecutableFlagSet = file.canExecute(),
                 sizeBytes = size,
                 sha256 = sha,
-                detail = "Python zipapp archive (requires Python 3 interpreter)"
+                detail = "Python zipapp archive (executed via bundled Python 3 interpreter)"
             )
         }
         if (hasPkHeader && readCount >= 2 && header[0] == 'P'.code.toByte() && header[1] == 'K'.code.toByte()) {
@@ -154,6 +244,33 @@ object RuntimeBinaryValidator {
         if (binaryArch.isNullOrBlank()) return false
         if (binaryArch.startsWith("noarch")) return true
         return deviceAbis.any { it.equals(binaryArch, ignoreCase = true) }
+    }
+
+    private fun readU16(buf: ByteArray, offset: Int, littleEndian: Boolean): Int {
+        if (offset + 1 >= buf.size) return 0
+        val b0 = buf[offset].toInt() and 0xFF
+        val b1 = buf[offset + 1].toInt() and 0xFF
+        return if (littleEndian) b0 or (b1 shl 8) else (b0 shl 8) or b1
+    }
+
+    private fun readU32(buf: ByteArray, offset: Int, littleEndian: Boolean): Long {
+        if (offset + 3 >= buf.size) return 0L
+        val b0 = buf[offset].toLong() and 0xFF
+        val b1 = buf[offset + 1].toLong() and 0xFF
+        val b2 = buf[offset + 2].toLong() and 0xFF
+        val b3 = buf[offset + 3].toLong() and 0xFF
+        return if (littleEndian) {
+            b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+        } else {
+            (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+        }
+    }
+
+    private fun readU64(buf: ByteArray, offset: Int, littleEndian: Boolean): Long {
+        if (offset + 7 >= buf.size) return 0L
+        val lo = readU32(buf, offset, littleEndian)
+        val hi = readU32(buf, offset + 4, littleEndian)
+        return if (littleEndian) lo or (hi shl 32) else (lo shl 32) or hi
     }
 
     private fun containsZipMagic(file: File): Boolean {

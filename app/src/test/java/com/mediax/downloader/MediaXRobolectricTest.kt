@@ -29,7 +29,9 @@ import com.mediax.downloader.domain.ResolutionOption
 import com.mediax.downloader.domain.SecurityHashHelper
 import com.mediax.downloader.player.MediaPlaybackController
 import com.mediax.downloader.runtime.BinaryFormat
+import com.mediax.downloader.runtime.HttpStatusException
 import com.mediax.downloader.runtime.RuntimeBinaryValidator
+import com.mediax.downloader.runtime.RuntimeNetworkDiagnostics
 import com.mediax.downloader.runtime.RuntimePackageId
 import com.mediax.downloader.runtime.RuntimePackageRecord
 import com.mediax.downloader.runtime.RuntimePackageStatus
@@ -509,19 +511,47 @@ class MediaXRobolectricTest {
         assertEquals(sha, RuntimeBinaryValidator.parseOfficialSha256Sums(sums, "yt-dlp"))
         assertEquals(null, RuntimeBinaryValidator.parseOfficialSha256Sums(sums, "missing"))
 
-        // Synthetic 64-bit little-endian ELF ARM64 (e_machine = 183 = 0xB7)
-        val elfArm64 = ByteArray(24)
-        elfArm64[0] = 0x7F; elfArm64[1] = 'E'.code.toByte(); elfArm64[2] = 'L'.code.toByte(); elfArm64[3] = 'F'.code.toByte()
-        elfArm64[4] = 2 // 64-bit
-        elfArm64[5] = 1 // little-endian
-        elfArm64[18] = 183.toByte(); elfArm64[19] = 0
-        val elfFile = File(paths.packagesDir, "test_arm64.elf").apply { writeBytes(elfArm64) }
+        // Synthetic 64-bit little-endian ELF ARM64 with PT_INTERP = /system/bin/linker64 and 16KB PT_LOAD align
+        val bionicElf = buildSyntheticElf64Arm64(
+            interp = "/system/bin/linker64",
+            loadAlign = 16_384L
+        )
+        val elfFile = File(paths.packagesDir, "test_arm64_bionic.elf").apply { writeBytes(bionicElf) }
         val elfInfo = RuntimeBinaryValidator.inspectBinary(elfFile, computeHash = false)
         assertEquals(BinaryFormat.ELF, elfInfo.format)
         assertEquals("arm64-v8a", elfInfo.architecture)
         assertTrue(elfInfo.is64Bit)
+        assertTrue(elfInfo.isPieOrShared)
+        assertEquals("/system/bin/linker64", elfInfo.elfInterpreter)
+        assertEquals(true, elfInfo.isAndroidBionicCompatible)
+        assertEquals(true, elfInfo.is16KbPageAligned)
         assertTrue(RuntimeBinaryValidator.isAbiCompatible("arm64-v8a", listOf("arm64-v8a", "armeabi-v7a")))
         assertFalse(RuntimeBinaryValidator.isAbiCompatible("x86_64", listOf("arm64-v8a")))
+
+        // Synthetic 64-bit ARM64 ELF with Linux glibc interpreter and 4KB align must be rejected as incompatible
+        val glibcElf = buildSyntheticElf64Arm64(
+            interp = "/lib/ld-linux-aarch64.so.1",
+            loadAlign = 4_096L
+        )
+        val glibcFile = File(paths.packagesDir, "test_arm64_glibc.elf").apply { writeBytes(glibcElf) }
+        val glibcInfo = RuntimeBinaryValidator.inspectBinary(glibcFile, computeHash = false)
+        assertEquals("/lib/ld-linux-aarch64.so.1", glibcInfo.elfInterpreter)
+        assertEquals(false, glibcInfo.isAndroidBionicCompatible)
+        assertEquals(false, glibcInfo.is16KbPageAligned)
+
+        // Network diagnostic helpers
+        assertEquals(1024L, RuntimeNetworkDiagnostics.parseContentRangeTotal("bytes 100-500/1024"))
+        assertEquals(null, RuntimeNetworkDiagnostics.parseContentRangeTotal("bytes */*"))
+        assertTrue(
+            RuntimeNetworkDiagnostics.formatNetworkError(
+                java.net.UnknownHostException("api.github.com")
+            ).contains("DNS resolution failed")
+        )
+        assertTrue(
+            RuntimeNetworkDiagnostics.formatNetworkError(
+                HttpStatusException(403, "Rate limit")
+            ).contains("HTTP 403")
+        )
 
         // Manifest round-trip
         val record = RuntimePackageRecord(
@@ -531,6 +561,8 @@ class MediaXRobolectricTest {
             sha256 = sha,
             sha256Verified = true,
             architecture = "noarch (python)",
+            isAndroidBionicCompatible = true,
+            is16KbPageAligned = true,
             sizeBytes = 14L,
             resolvedPath = File(paths.packagesDir, "test_sample.bin").absolutePath
         )
@@ -539,6 +571,8 @@ class MediaXRobolectricTest {
         assertEquals("2026.12.12", loaded?.installedVersion)
         assertEquals(sha, loaded?.sha256)
         assertTrue(loaded?.sha256Verified == true)
+        assertEquals(true, loaded?.isAndroidBionicCompatible)
+        assertEquals(true, loaded?.is16KbPageAligned)
 
         paths.appendLog("INFO", "TEST", "Runtime verified cleanly")
         assertTrue(paths.readRecentLogs().any { it.tag == "TEST" && it.message.contains("verified") })
@@ -546,6 +580,52 @@ class MediaXRobolectricTest {
         // Clean up temp test files
         File(paths.packagesDir, "test_sample.bin").delete()
         elfFile.delete()
+        glibcFile.delete()
+    }
+
+    private fun buildSyntheticElf64Arm64(interp: String, loadAlign: Long): ByteArray {
+        val interpBytes = interp.toByteArray(Charsets.US_ASCII) + byteArrayOf(0)
+        val phOff = 64
+        val phEntSize = 56
+        val phNum = 2
+        val interpOff = phOff + phEntSize * phNum
+        val buf = ByteArray(interpOff + interpBytes.size)
+        // ELF header
+        buf[0] = 0x7F; buf[1] = 'E'.code.toByte(); buf[2] = 'L'.code.toByte(); buf[3] = 'F'.code.toByte()
+        buf[4] = 2 // ELFCLASS64
+        buf[5] = 1 // Little-endian
+        writeU16LE(buf, 16, 3) // ET_DYN (PIE)
+        writeU16LE(buf, 18, 183) // EM_AARCH64
+        writeU64LE(buf, 32, phOff.toLong()) // e_phoff
+        writeU16LE(buf, 54, phEntSize) // e_phentsize
+        writeU16LE(buf, 56, phNum) // e_phnum
+        // Program header 0: PT_INTERP (type=3)
+        writeU32LE(buf, phOff, 3L)
+        writeU64LE(buf, phOff + 8, interpOff.toLong()) // p_offset
+        writeU64LE(buf, phOff + 32, interpBytes.size.toLong()) // p_filesz
+        // Program header 1: PT_LOAD (type=1)
+        val ph1 = phOff + phEntSize
+        writeU32LE(buf, ph1, 1L)
+        writeU64LE(buf, ph1 + 48, loadAlign) // p_align
+        System.arraycopy(interpBytes, 0, buf, interpOff, interpBytes.size)
+        return buf
+    }
+
+    private fun writeU16LE(buf: ByteArray, offset: Int, value: Int) {
+        buf[offset] = (value and 0xFF).toByte()
+        buf[offset + 1] = ((value shr 8) and 0xFF).toByte()
+    }
+
+    private fun writeU32LE(buf: ByteArray, offset: Int, value: Long) {
+        for (i in 0 until 4) {
+            buf[offset + i] = ((value shr (i * 8)) and 0xFFL).toByte()
+        }
+    }
+
+    private fun writeU64LE(buf: ByteArray, offset: Int, value: Long) {
+        for (i in 0 until 8) {
+            buf[offset + i] = ((value shr (i * 8)) and 0xFFL).toByte()
+        }
     }
 
     @Test
@@ -572,6 +652,14 @@ class MediaXRobolectricTest {
             RuntimeProcessEngine.buildAudioExtractArgs("in.mp4", "out.m4a", "aac")
         )
         assertEquals(
+            listOf("-v", "error", "-print_format", "json", "-show_format", "-show_streams", "in.mp4"),
+            RuntimeProcessEngine.buildFfprobeInspectArgs("in.mp4")
+        )
+        assertEquals(
+            listOf("/data/yt-dlp", "--version"),
+            RuntimeProcessEngine.buildYtDlpVersionArgs("/data/yt-dlp")
+        )
+        assertEquals(
             92_450L,
             RuntimeProcessEngine.parseFfmpegProgressTimeMs("frame=120 fps=30 size=1024kB time=00:01:32.45 bitrate=500kbits/s")
         )
@@ -589,6 +677,10 @@ class MediaXRobolectricTest {
 
         composeTestRule.onNodeWithTag("runtime_manager_screen").assertIsDisplayed()
         composeTestRule.onNodeWithTag("runtime_overview_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("runtime_verify_all_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("runtime_repair_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("runtime_check_github_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("runtime_check_compat_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("runtime_manager_list").performScrollToNode(hasTestTag("runtime_compatibility_card"))
         composeTestRule.onNodeWithTag("runtime_compatibility_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("runtime_manager_list").performScrollToNode(hasTestTag("runtime_pkg_card_ffmpeg"))

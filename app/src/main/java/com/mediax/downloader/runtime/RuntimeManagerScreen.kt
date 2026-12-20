@@ -3,7 +3,6 @@ package com.mediax.downloader.runtime
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -26,13 +25,18 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -88,9 +92,9 @@ fun RuntimeManagerScreen(
     pendingUninstall?.let { pkg ->
         AlertDialog(
             onDismissRequest = { pendingUninstall = null },
-            title = { Text("Uninstall ${pkg.packageId.displayName}?") },
+            title = { Text("Remove ${pkg.packageId.displayName}?") },
             text = {
-                Text("This removes ${pkg.packageId.displayName} from private runtime storage (files/runtime/). Existing media library files are untouched.")
+                Text("This removes ${pkg.packageId.displayName} from private runtime storage (files/runtime/packages/). Existing media library files are untouched.")
             },
             confirmButton = {
                 Button(
@@ -101,7 +105,7 @@ fun RuntimeManagerScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.testTag("confirm_uninstall_runtime_pkg")
                 ) {
-                    Text("Uninstall")
+                    Text("Remove")
                 }
             },
             dismissButton = {
@@ -145,9 +149,11 @@ fun RuntimeManagerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Private storage • ${state.environment.primaryAbi} • API ${state.environment.androidSdkInt}",
+                        text = "${state.environment.primaryAbi} • API ${state.environment.androidSdkInt} • extractNativeLibs=${state.environment.extractNativeLibsEnabled}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (state.isBusy || state.activeProcesses.isNotEmpty()) {
@@ -179,38 +185,55 @@ fun RuntimeManagerScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Status & Storage Overview Card
+                // Status & Core Actions
                 item {
                     RuntimeOverviewCard(
                         state = state,
-                        onUpdateAll = runtimeViewModel::updateAll,
-                        onVerifyAll = runtimeViewModel::verifyAll,
+                        onVerifyRuntime = runtimeViewModel::verifyAll,
                         onRepair = runtimeViewModel::repairRuntime,
-                        onInstallDependencies = runtimeViewModel::installDependencies
+                        onCheckGitHub = runtimeViewModel::checkGitHubConnection,
+                        onCheckCompatibility = runtimeViewModel::checkBinaryCompatibility,
+                        onUpdateYtDlp = runtimeViewModel::updateAll
                     )
                 }
 
-                // Android W^X & Compatibility Notice
+                // Android 15 Native Architecture Notice
                 item {
                     CompatibilityNoticeCard(env = state.environment)
+                }
+
+                // GitHub DNS & HTTPS Diagnostics Report (when checked)
+                state.githubReport?.let { report ->
+                    item {
+                        GitHubConnectionReportCard(report = report)
+                    }
+                }
+
+                // ELF & ABI Compatibility Report (when checked)
+                state.compatibilityReport?.let { report ->
+                    item {
+                        BinaryCompatibilityReportCard(report = report)
+                    }
                 }
 
                 // Packages header
                 item {
                     Text(
-                        text = "Runtime Packages",
+                        text = "Runtime Components",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                 }
 
-                // Package Cards (FFmpeg, FFprobe, Python, yt-dlp)
+                // Component Cards (FFmpeg, FFprobe, Python, yt-dlp)
                 items(state.packages, key = { it.packageId.id }) { pkg ->
                     RuntimePackageCard(
                         record = pkg,
+                        primaryAbi = state.environment.primaryAbi,
                         isGlobalBusy = state.isBusy,
-                        onInstallOrUpdate = { runtimeViewModel.installOrUpdate(pkg.packageId) },
+                        onDownloadOrUpdate = { runtimeViewModel.installOrUpdate(pkg.packageId) },
                         onVerify = { runtimeViewModel.verifyPackage(pkg.packageId) },
+                        onCheckCompatibility = runtimeViewModel::checkBinaryCompatibility,
                         onProbe = { runtimeViewModel.runVersionProbe(pkg.packageId) },
                         onUninstall = { pendingUninstall = pkg }
                     )
@@ -277,7 +300,7 @@ fun RuntimeManagerScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "No runtime events logged yet. Tap Verify Installation or Install yt-dlp.",
+                                text = "No runtime events logged yet. Run Verify Runtime, Check GitHub Connection, or Check Binary Compatibility.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(14.dp)
@@ -298,16 +321,19 @@ fun RuntimeManagerScreen(
 @Composable
 private fun RuntimeOverviewCard(
     state: RuntimeUiState,
-    onUpdateAll: () -> Unit,
-    onVerifyAll: () -> Unit,
+    onVerifyRuntime: () -> Unit,
     onRepair: () -> Unit,
-    onInstallDependencies: () -> Unit
+    onCheckGitHub: () -> Unit,
+    onCheckCompatibility: () -> Unit,
+    onUpdateYtDlp: () -> Unit
 ) {
     val accent = when (state.overallStatus) {
         RuntimeOverallStatus.READY -> MaterialTheme.colorScheme.secondary
         RuntimeOverallStatus.PARTIAL -> MaterialTheme.colorScheme.primary
         RuntimeOverallStatus.WORKING -> MaterialTheme.colorScheme.primary
-        RuntimeOverallStatus.NEEDS_SETUP -> MaterialTheme.colorScheme.error
+        RuntimeOverallStatus.MISSING_BUNDLE -> MaterialTheme.colorScheme.tertiary
+        RuntimeOverallStatus.NETWORK_ERROR,
+        RuntimeOverallStatus.VERIFICATION_FAILED -> MaterialTheme.colorScheme.error
     }
 
     Card(
@@ -316,7 +342,7 @@ private fun RuntimeOverviewCard(
             .testTag("runtime_overview_card"),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.5f))
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -330,7 +356,7 @@ private fun RuntimeOverviewCard(
                         color = accent
                     )
                     Text(
-                        text = "Runtime Storage: ${formatBytes(state.storageStats.totalBytes)} • Free: ${formatBytes(state.environment.availableStorageBytes)}",
+                        text = "Storage: ${formatBytes(state.storageStats.totalBytes)} • Free: ${formatBytes(state.environment.availableStorageBytes)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -356,33 +382,15 @@ private fun RuntimeOverviewCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilledTonalButton(
-                    onClick = onInstallDependencies,
-                    enabled = !state.isBusy,
-                    modifier = Modifier.testTag("runtime_install_deps_button")
-                ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Install Dependencies")
-                }
-                FilledTonalButton(
-                    onClick = onUpdateAll,
-                    enabled = !state.isBusy,
-                    modifier = Modifier.testTag("runtime_update_all_button")
-                ) {
-                    Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Update All")
-                }
-                OutlinedButton(
-                    onClick = onVerifyAll,
+                    onClick = onVerifyRuntime,
                     enabled = !state.isBusy,
                     modifier = Modifier.testTag("runtime_verify_all_button")
                 ) {
                     Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Verify Installation")
+                    Text("Verify Runtime")
                 }
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = onRepair,
                     enabled = !state.isBusy,
                     modifier = Modifier.testTag("runtime_repair_button")
@@ -390,6 +398,33 @@ private fun RuntimeOverviewCard(
                     Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Repair Runtime")
+                }
+                OutlinedButton(
+                    onClick = onCheckGitHub,
+                    enabled = !state.isBusy,
+                    modifier = Modifier.testTag("runtime_check_github_button")
+                ) {
+                    Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Check GitHub Connection")
+                }
+                OutlinedButton(
+                    onClick = onCheckCompatibility,
+                    enabled = !state.isBusy,
+                    modifier = Modifier.testTag("runtime_check_compat_button")
+                ) {
+                    Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Check Binary Compatibility")
+                }
+                OutlinedButton(
+                    onClick = onUpdateYtDlp,
+                    enabled = !state.isBusy,
+                    modifier = Modifier.testTag("runtime_update_all_button")
+                ) {
+                    Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Check yt-dlp Release")
                 }
             }
         }
@@ -418,19 +453,132 @@ private fun CompatibilityNoticeCard(env: RuntimeEnvironmentInfo) {
             )
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Android Security & Execution Model (API ${env.androidSdkInt}, targetSdk ${env.targetSdkInt})",
+                    text = "Android 15 Native Architecture (API ${env.androidSdkInt}, targetSdk ${env.targetSdkInt})",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = if (env.isFilesDirExecRestrictedByOs) {
-                        "Android 10+ SELinux W^X blocks running downloaded ELF binaries directly from files/runtime/bin/. Official yt-dlp (Python zipapp) downloads and passes SHA-256 verification here. Native FFmpeg, FFprobe, and Python binaries must be bundled under jniLibs/${env.primaryAbi}/lib*.so or executed via the existing Termux backend."
-                    } else {
-                        "Device ABIs: ${env.deviceAbis.joinToString(", ")}. Bundled native libraries are preferred for reliable execution."
-                    },
+                    text = "Native CLI executables (FFmpeg, FFprobe, Python) must be genuine Android Bionic ${env.primaryAbi} PIE binaries bundled under app/src/main/jniLibs/${env.primaryAbi}/lib*.so (extractNativeLibs=${env.extractNativeLibsEnabled}) and invoked via ProcessBuilder — never System.loadLibrary() or downloaded into files/runtime/bin/. Only pure-Python packages like yt-dlp are downloadable into private storage, and updating native executables requires an updated APK.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GitHubConnectionReportCard(report: GitHubConnectionReport) {
+    val accent = if (report.isHealthy) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("runtime_github_report_card"),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = if (report.isHealthy) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (report.isHealthy) "GitHub API Reachable" else "GitHub Connection Issue",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = accent
+                )
+            }
+            Text(
+                text = "INTERNET perm: ${if (report.hasInternetPermission) "OK" else "MISSING"} • Network: ${report.activeTransport} (validated=${report.hasValidatedInternet})",
+                style = MaterialTheme.typography.labelSmall
+            )
+            Text(
+                text = "System DNS: ${if (report.systemDnsResolved) "OK (${report.systemDnsAddresses.joinToString()})" else "FAIL (${report.systemDnsError ?: "unknown"})"}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace
+            )
+            if (report.dohFallbackAttempted) {
+                Text(
+                    text = "DoH Fallback: ${if (report.dohFallbackResolved) "OK (${report.dohAddresses.joinToString()})" else "FAIL (${report.dohError ?: "no record"})"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            Text(
+                text = "HTTPS: ${if (report.httpsReachable) "HTTP ${report.httpStatusCode} • ${report.tlsProtocol ?: "TLS"} • ${report.latencyMs}ms" else "UNREACHABLE"}" +
+                    (report.rateLimitRemaining?.let { " • rate-limit=$it" } ?: ""),
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace
+            )
+            report.latestYtDlpVersion?.let {
+                Text("Latest yt-dlp release: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+            }
+            report.errorSummary?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            if (report.recommendation.isNotBlank()) {
+                Text(report.recommendation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BinaryCompatibilityReportCard(report: BinaryCompatibilityReport) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("runtime_compat_report_card"),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Binary Compatibility Report", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            }
+            Text(
+                text = "ABIs: ${report.deviceAbis.joinToString()} • extractNativeLibs=${report.extractNativeLibsEnabled}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = report.summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            report.entries.forEach { entry ->
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "${entry.packageId.displayName}: ${if (entry.isCompatible) "COMPATIBLE" else if (entry.isPresent) "INCOMPATIBLE" else "MISSING FROM APK"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (entry.isCompatible) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                        )
+                        Text("Format: ${entry.formatDetail}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                        Text("ABI: ${entry.abiDetail} • Libc: ${entry.libcDetail}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                        Text("Page Align: ${entry.pageAlignmentDetail} • exec=${entry.executablePermissionOk}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                        entry.versionOutput?.let {
+                            Text("Output: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                        }
+                        entry.issueSummary?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
             }
         }
     }
@@ -440,21 +588,25 @@ private fun CompatibilityNoticeCard(env: RuntimeEnvironmentInfo) {
 @Composable
 private fun RuntimePackageCard(
     record: RuntimePackageRecord,
+    primaryAbi: String,
     isGlobalBusy: Boolean,
-    onInstallOrUpdate: () -> Unit,
+    onDownloadOrUpdate: () -> Unit,
     onVerify: () -> Unit,
+    onCheckCompatibility: () -> Unit,
     onProbe: () -> Unit,
     onUninstall: () -> Unit
 ) {
     val badgeColor = when (record.status) {
-        RuntimePackageStatus.BUNDLED_EXEC_READY -> MaterialTheme.colorScheme.secondary
+        RuntimePackageStatus.INSTALLED -> MaterialTheme.colorScheme.secondary
+        RuntimePackageStatus.APK_BUNDLE_AVAILABLE,
         RuntimePackageStatus.STAGED_NEEDS_PYTHON,
         RuntimePackageStatus.DOWNLOADING,
         RuntimePackageStatus.VERIFYING -> MaterialTheme.colorScheme.primary
-        RuntimePackageStatus.REQUIRES_APK_BUNDLE -> MaterialTheme.colorScheme.tertiary
-        RuntimePackageStatus.MISSING,
-        RuntimePackageStatus.OS_EXEC_BLOCKED,
-        RuntimePackageStatus.ERROR -> MaterialTheme.colorScheme.error
+        RuntimePackageStatus.MISSING_FROM_APK,
+        RuntimePackageStatus.UPDATE_REQUIRED -> MaterialTheme.colorScheme.tertiary
+        RuntimePackageStatus.VERIFICATION_FAILED,
+        RuntimePackageStatus.NETWORK_ERROR,
+        RuntimePackageStatus.MISSING -> MaterialTheme.colorScheme.error
     }
 
     Card(
@@ -469,20 +621,32 @@ private fun RuntimePackageCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = record.packageId.displayName,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
+                    Surface(
+                        shape = MaterialTheme.shapes.extraSmall,
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = record.packageId.componentKind.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                     Text(
                         text = record.packageId.roleDescription,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = badgeColor.copy(alpha = 0.14f)
@@ -491,8 +655,16 @@ private fun RuntimePackageCard(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (record.status == RuntimePackageStatus.BUNDLED_EXEC_READY) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = badgeColor, modifier = Modifier.size(13.dp))
+                        when (record.status) {
+                            RuntimePackageStatus.INSTALLED -> Icon(Icons.Rounded.CheckCircle, null, tint = badgeColor, modifier = Modifier.size(13.dp))
+                            RuntimePackageStatus.VERIFICATION_FAILED,
+                            RuntimePackageStatus.NETWORK_ERROR -> Icon(Icons.Rounded.ErrorOutline, null, tint = badgeColor, modifier = Modifier.size(13.dp))
+                            else -> Unit
+                        }
+                        if (record.status == RuntimePackageStatus.INSTALLED ||
+                            record.status == RuntimePackageStatus.VERIFICATION_FAILED ||
+                            record.status == RuntimePackageStatus.NETWORK_ERROR
+                        ) {
                             Spacer(modifier = Modifier.width(4.dp))
                         }
                         Text(
@@ -525,10 +697,11 @@ private fun RuntimePackageCard(
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (record.packageId.dependsOn.isNotEmpty()) {
+                if (record.packageId.componentKind == RuntimeComponentKind.APK_BUNDLED_NATIVE) {
                     Text(
-                        text = "Dependencies: ${record.packageId.dependsOn.joinToString(", ")}",
+                        text = "Expected APK path: app/src/main/jniLibs/$primaryAbi/${record.packageId.bundledLibName}",
                         style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -545,7 +718,13 @@ private fun RuntimePackageCard(
                 Text(
                     text = msg,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (record.status == RuntimePackageStatus.NETWORK_ERROR ||
+                        record.status == RuntimePackageStatus.VERIFICATION_FAILED
+                    ) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                 )
             }
 
@@ -553,20 +732,28 @@ private fun RuntimePackageCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Button(
-                    onClick = onInstallOrUpdate,
-                    enabled = !isGlobalBusy,
-                    modifier = Modifier.testTag("runtime_install_${record.packageId.id}_button")
-                ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        when {
-                            record.packageId == RuntimePackageId.YTDLP && record.installedVersion != null -> "Update yt-dlp"
-                            else -> "Install ${record.packageId.displayName}"
-                        }
-                    )
+                if (record.packageId.componentKind == RuntimeComponentKind.DOWNLOADABLE_PYTHON_PACKAGE) {
+                    Button(
+                        onClick = onDownloadOrUpdate,
+                        enabled = !isGlobalBusy,
+                        modifier = Modifier.testTag("runtime_install_${record.packageId.id}_button")
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (record.installedVersion != null) "Update yt-dlp" else "Download yt-dlp")
+                    }
+                } else if (!record.isBundledInApk) {
+                    OutlinedButton(
+                        onClick = onCheckCompatibility,
+                        enabled = !isGlobalBusy,
+                        modifier = Modifier.testTag("runtime_compat_${record.packageId.id}_button")
+                    ) {
+                        Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Check APK Bundle")
+                    }
                 }
+
                 OutlinedButton(
                     onClick = onVerify,
                     enabled = !isGlobalBusy,
@@ -576,7 +763,8 @@ private fun RuntimePackageCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Verify")
                 }
-                if (record.resolvedPath != null) {
+
+                if (record.isBundledInApk || (record.packageId == RuntimePackageId.YTDLP && record.isExecutable)) {
                     OutlinedButton(
                         onClick = onProbe,
                         enabled = !isGlobalBusy
@@ -586,6 +774,7 @@ private fun RuntimePackageCard(
                         Text("Probe")
                     }
                 }
+
                 if (!record.isBundledInApk && record.resolvedPath != null) {
                     OutlinedButton(
                         onClick = onUninstall,
@@ -599,7 +788,7 @@ private fun RuntimePackageCard(
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Uninstall", color = MaterialTheme.colorScheme.error)
+                        Text("Remove", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -621,10 +810,16 @@ private fun DirectoryLayoutCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Private Runtime Directory", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Runtime Paths & Storage", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             }
             Text(
-                text = env.runtimeRootPath,
+                text = "nativeLibraryDir: ${env.nativeLibraryDir}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "privateRuntime: ${env.runtimeRootPath}",
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

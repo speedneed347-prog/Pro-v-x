@@ -1,43 +1,53 @@
 package com.mediax.downloader.runtime
 
+enum class RuntimeComponentKind(val label: String) {
+    APK_BUNDLED_NATIVE("APK-Bundled Native Executable"),
+    DOWNLOADABLE_PYTHON_PACKAGE("Downloadable Python Package")
+}
+
 enum class RuntimePackageId(
     val id: String,
     val displayName: String,
     val roleDescription: String,
     val bundledLibName: String,
     val localRelativePath: String,
+    val componentKind: RuntimeComponentKind,
     val dependsOn: List<String>
 ) {
     FFMPEG(
         id = "ffmpeg",
         displayName = "FFmpeg",
-        roleDescription = "Audio/video conversion, audio extraction, stream merging, and compression",
+        roleDescription = "Audio/video conversion, extraction, merging, and compression (CLI ELF executable, never loaded via System.loadLibrary)",
         bundledLibName = "libffmpeg.so",
         localRelativePath = "bin/ffmpeg",
+        componentKind = RuntimeComponentKind.APK_BUNDLED_NATIVE,
         dependsOn = emptyList()
     ),
     FFPROBE(
         id = "ffprobe",
         displayName = "FFprobe",
-        roleDescription = "Media container, codec, duration, and 4K stream analyzer",
+        roleDescription = "Media container, codec, duration, and 4K stream inspector (CLI ELF executable)",
         bundledLibName = "libffprobe.so",
         localRelativePath = "bin/ffprobe",
+        componentKind = RuntimeComponentKind.APK_BUNDLED_NATIVE,
         dependsOn = listOf("ffmpeg")
     ),
     PYTHON(
         id = "python",
         displayName = "Python Runtime",
-        roleDescription = "Embedded interpreter required to execute Python zipapp yt-dlp natively",
+        roleDescription = "Android Bionic Python 3 interpreter required to execute yt-dlp zipapp natively",
         bundledLibName = "libpython3.so",
         localRelativePath = "bin/python3",
+        componentKind = RuntimeComponentKind.APK_BUNDLED_NATIVE,
         dependsOn = emptyList()
     ),
     YTDLP(
         id = "yt-dlp",
         displayName = "yt-dlp",
-        roleDescription = "Official media extractor & downloader (Python zipapp verified via SHA-256)",
+        roleDescription = "Official media extractor & downloader (pure-Python zipapp verified via SHA-256)",
         bundledLibName = "libytdlp.so",
         localRelativePath = "packages/yt-dlp",
+        componentKind = RuntimeComponentKind.DOWNLOADABLE_PYTHON_PACKAGE,
         dependsOn = listOf("python", "ffmpeg")
     );
 
@@ -47,14 +57,16 @@ enum class RuntimePackageId(
 }
 
 enum class RuntimePackageStatus(val label: String) {
-    MISSING("Not Installed"),
+    APK_BUNDLE_AVAILABLE("APK Bundle Available"),
+    INSTALLED("Installed"),
+    MISSING_FROM_APK("Missing from APK"),
+    VERIFICATION_FAILED("Verification Failed"),
+    NETWORK_ERROR("Network Error"),
+    UPDATE_REQUIRED("Update Required"),
+    STAGED_NEEDS_PYTHON("Staged (Needs Python)"),
     DOWNLOADING("Downloading"),
     VERIFYING("Verifying"),
-    BUNDLED_EXEC_READY("Executable Ready"),
-    STAGED_NEEDS_PYTHON("Staged (Needs Python)"),
-    REQUIRES_APK_BUNDLE("Needs APK Bundle"),
-    OS_EXEC_BLOCKED("Blocked by W^X"),
-    ERROR("Error")
+    MISSING("Not Installed")
 }
 
 enum class BinaryFormat {
@@ -68,6 +80,11 @@ data class BinaryInspectionResult(
     val format: BinaryFormat,
     val architecture: String?,
     val is64Bit: Boolean = false,
+    val elfType: String? = null,
+    val elfInterpreter: String? = null,
+    val isPieOrShared: Boolean = false,
+    val isAndroidBionicCompatible: Boolean? = null,
+    val is16KbPageAligned: Boolean? = null,
     val isReadable: Boolean = false,
     val isExecutableFlagSet: Boolean = false,
     val sizeBytes: Long = 0L,
@@ -83,6 +100,9 @@ data class RuntimePackageRecord(
     val sha256: String? = null,
     val sha256Verified: Boolean = false,
     val architecture: String? = null,
+    val elfInterpreter: String? = null,
+    val isAndroidBionicCompatible: Boolean? = null,
+    val is16KbPageAligned: Boolean? = null,
     val sizeBytes: Long = 0L,
     val resolvedPath: String? = null,
     val sourceUrl: String? = null,
@@ -119,11 +139,65 @@ data class RuntimeEnvironmentInfo(
     val isArm64Device: Boolean = false,
     val androidSdkInt: Int = 0,
     val targetSdkInt: Int = 0,
+    val extractNativeLibsEnabled: Boolean = false,
     val nativeLibraryDir: String = "",
     val runtimeRootPath: String = "",
     val isFilesDirExecRestrictedByOs: Boolean = false,
     val availableStorageBytes: Long = 0L,
     val bundledExecutablesFound: List<String> = emptyList()
+)
+
+data class GitHubConnectionReport(
+    val checkedAtMs: Long = 0L,
+    val hasInternetPermission: Boolean = false,
+    val isNetworkConnected: Boolean = false,
+    val hasValidatedInternet: Boolean = false,
+    val activeTransport: String = "None",
+    val systemDnsResolved: Boolean = false,
+    val systemDnsAddresses: List<String> = emptyList(),
+    val systemDnsError: String? = null,
+    val dohFallbackAttempted: Boolean = false,
+    val dohFallbackResolved: Boolean = false,
+    val dohAddresses: List<String> = emptyList(),
+    val dohError: String? = null,
+    val httpsReachable: Boolean = false,
+    val httpStatusCode: Int? = null,
+    val tlsProtocol: String? = null,
+    val rateLimitRemaining: String? = null,
+    val latencyMs: Long = 0L,
+    val latestYtDlpVersion: String? = null,
+    val errorSummary: String? = null,
+    val recommendation: String = ""
+) {
+    val isHealthy: Boolean get() = hasInternetPermission && httpsReachable
+}
+
+data class BinaryCompatEntry(
+    val packageId: RuntimePackageId,
+    val expectedBundledPath: String,
+    val foundPath: String? = null,
+    val isPresent: Boolean = false,
+    val isCompatible: Boolean = false,
+    val formatDetail: String = "",
+    val abiDetail: String = "",
+    val libcDetail: String = "",
+    val pageAlignmentDetail: String = "",
+    val executablePermissionOk: Boolean = false,
+    val versionOutput: String? = null,
+    val issueSummary: String? = null
+)
+
+data class BinaryCompatibilityReport(
+    val checkedAtMs: Long = 0L,
+    val deviceAbis: List<String> = emptyList(),
+    val primaryAbi: String = "unknown",
+    val androidSdkInt: Int = 0,
+    val targetSdkInt: Int = 0,
+    val extractNativeLibsEnabled: Boolean = false,
+    val nativeLibraryDir: String = "",
+    val isFilesDirExecRestricted: Boolean = false,
+    val entries: List<BinaryCompatEntry> = emptyList(),
+    val summary: String = ""
 )
 
 enum class ProcessExecutionStatus {
@@ -164,19 +238,23 @@ data class RuntimeLogEntry(
 )
 
 enum class RuntimeOverallStatus(val label: String) {
-    READY("Native Ready"),
-    PARTIAL("Partially Staged"),
-    NEEDS_SETUP("Setup Required"),
+    READY("Installed"),
+    PARTIAL("Partially Ready"),
+    MISSING_BUNDLE("Missing from APK"),
+    NETWORK_ERROR("Network Error"),
+    VERIFICATION_FAILED("Verification Failed"),
     WORKING("Working...")
 }
 
 data class RuntimeUiState(
-    val overallStatus: RuntimeOverallStatus = RuntimeOverallStatus.NEEDS_SETUP,
+    val overallStatus: RuntimeOverallStatus = RuntimeOverallStatus.MISSING_BUNDLE,
     val environment: RuntimeEnvironmentInfo = RuntimeEnvironmentInfo(),
     val storageStats: RuntimeStorageStats = RuntimeStorageStats(),
     val packages: List<RuntimePackageRecord> = emptyList(),
     val activeProcesses: List<ActiveProcessInfo> = emptyList(),
     val logs: List<RuntimeLogEntry> = emptyList(),
+    val githubReport: GitHubConnectionReport? = null,
+    val compatibilityReport: BinaryCompatibilityReport? = null,
     val isBusy: Boolean = false,
     val activeOperationLabel: String? = null,
     val lastMessage: String? = null,

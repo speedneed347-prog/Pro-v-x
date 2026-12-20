@@ -71,6 +71,14 @@ class RuntimeManagerViewModel(application: Application) : AndroidViewModel(appli
         viewModelScope.launch { manager.runVersionProbe(pkgId) }
     }
 
+    fun checkGitHubConnection() {
+        viewModelScope.launch { manager.checkGitHubConnection() }
+    }
+
+    fun checkBinaryCompatibility() {
+        viewModelScope.launch { manager.checkBinaryCompatibility() }
+    }
+
     fun cancelActiveOperation() {
         manager.cancelActiveDownload()
     }

@@ -80,6 +80,17 @@ class RuntimeProcessEngine(private val paths: RuntimePaths) {
             }
             env["HOME"] = paths.rootDir.absolutePath
             env["TMPDIR"] = paths.tempDir.absolutePath
+            if (execFile.name.contains("python", ignoreCase = true)) {
+                env["PYTHONDONTWRITEBYTECODE"] = "1"
+                if (paths.pythonStdlibDir.exists() && paths.pythonStdlibDir.isDirectory) {
+                    env.putIfAbsent("PYTHONHOME", paths.pythonStdlibDir.absolutePath)
+                    env.putIfAbsent("PYTHONPATH", paths.pythonStdlibDir.absolutePath)
+                }
+            }
+            if (paths.caCertFile.exists() && paths.caCertFile.length() > 0L) {
+                env.putIfAbsent("SSL_CERT_FILE", paths.caCertFile.absolutePath)
+                env.putIfAbsent("REQUESTS_CA_BUNDLE", paths.caCertFile.absolutePath)
+            }
             env.putAll(extraEnv)
 
             process = pb.start()
@@ -258,6 +269,15 @@ class RuntimeProcessEngine(private val paths: RuntimePaths) {
 
         fun buildCompressArgs(inputPath: String, outputPath: String, crf: Int = 28): List<String> =
             listOf("-y", "-i", inputPath, "-vcodec", "libx264", "-crf", crf.coerceIn(18, 40).toString(), "-preset", "veryfast", "-c:a", "aac", outputPath)
+
+        fun buildFfprobeInspectArgs(inputPath: String): List<String> =
+            listOf("-v", "error", "-print_format", "json", "-show_format", "-show_streams", inputPath)
+
+        fun buildYtDlpVersionArgs(ytDlpZipappPath: String): List<String> =
+            listOf(ytDlpZipappPath, "--version")
+
+        fun buildYtDlpExtractArgs(ytDlpZipappPath: String, targetUrl: String): List<String> =
+            listOf(ytDlpZipappPath, "--no-warnings", "--dump-single-json", "--skip-download", targetUrl)
 
         private val FFMPEG_TIME_REGEX = Regex("""time=(\d{2}):(\d{2}):(\d{2})\.(\d{1,3})""")
 
