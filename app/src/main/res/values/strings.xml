@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">MediaX</string>
     <string name="nav_home">Home</string>
-    <string name="nav_browser">Brave</string>
+    <string name="nav_browser">Browser</string>
     <string name="nav_library">Library</string>
     <string name="nav_engines">Engines</string>
     <string name="mode_simple">Simple</string>

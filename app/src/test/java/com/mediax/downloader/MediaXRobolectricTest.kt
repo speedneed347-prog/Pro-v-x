@@ -20,6 +20,10 @@ import com.mediax.downloader.data.PrivateMediaStorage
 import com.mediax.downloader.data.ProcessorTaskEntity
 import com.mediax.downloader.domain.ProcessorCategory
 import com.mediax.downloader.domain.ProcessorStatus
+import com.mediax.downloader.browser.BrowserAdFilter
+import com.mediax.downloader.browser.BrowserUrlUtils
+import com.mediax.downloader.browser.ParsedBrowserInput
+import com.mediax.downloader.browser.SearchProvider
 import com.mediax.downloader.domain.SecurityHashHelper
 import com.mediax.downloader.termux.TermuxConnectionManager
 import com.mediax.downloader.termux.TermuxConstants
@@ -258,9 +262,9 @@ class MediaXRobolectricTest {
     }
 
     @Test
-    fun homeDownloaderModes_andBraveTabWorkCleanly() {
+    fun homeDownloaderModes_andIntegratedBrowserWorkCleanly() {
         composeTestRule.waitForIdle()
-        // Home shows both Downloader modes
+        // Home keeps both Downloader modes intact
         composeTestRule.onNodeWithTag("home_screen_list").performScrollToNode(hasTestTag("single_video_mode_tab"))
         composeTestRule.onNodeWithTag("single_video_mode_tab").assertIsDisplayed()
         composeTestRule.onNodeWithTag("page_explorer_mode_tab").assertIsDisplayed()
@@ -271,13 +275,32 @@ class MediaXRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("open_page_explorer_button").assertIsDisplayed()
 
-        // Open Brave integration tab
-        composeTestRule.onNodeWithTag("nav_tab_brave").performClick()
+        // Open integrated in-app Browser tab
+        composeTestRule.onNodeWithTag("nav_tab_browser").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("brave_integration_screen").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("brave_status_card").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("brave_integration_screen")
-            .performScrollToNode(hasTestTag("send_to_page_explorer_button"))
-        composeTestRule.onNodeWithTag("send_to_page_explorer_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("inapp_browser_root").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("inapp_browser_start_page").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("inapp_browser_address_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("inapp_browser_grab_video_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("inapp_browser_tabs_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("inapp_browser_tabs_overlay").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("browser_new_private_tab").assertIsDisplayed()
+    }
+
+    @Test
+    fun inAppBrowser_urlParserAndAdFilterAreSafe() {
+        assertEquals(
+            ParsedBrowserInput.OpenUrl("https://wikipedia.org"),
+            BrowserUrlUtils.parseInput("wikipedia.org", SearchProvider.GOOGLE)
+        )
+        assertTrue(BrowserUrlUtils.parseInput("android compose", SearchProvider.GOOGLE) is ParsedBrowserInput.RunSearch)
+        assertTrue(BrowserUrlUtils.parseInput("javascript:alert(1)", SearchProvider.GOOGLE) is ParsedBrowserInput.Blocked)
+        assertTrue(BrowserUrlUtils.parseInput("file:///etc/passwd", SearchProvider.GOOGLE) is ParsedBrowserInput.Blocked)
+
+        assertTrue(BrowserAdFilter.shouldBlock("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", "example.com", false))
+        assertTrue(BrowserAdFilter.shouldBlock("https://www.google-analytics.com/analytics.js", "example.com", false))
+        assertFalse(BrowserAdFilter.shouldBlock("https://doubleclick.net/", "doubleclick.net", true))
+        assertFalse(BrowserAdFilter.shouldBlock("https://cdn.example.com/main.js", "example.com", false))
     }
 }
