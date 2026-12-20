@@ -33,6 +33,7 @@ class AppContainer(context: Context) {
         preferences = preferences
     )
     val playbackController = MediaPlaybackController(context.applicationContext)
+    val runtimeManager = com.mediax.downloader.runtime.RuntimePackageManager(context.applicationContext)
 }
 
 class MediaXApplication : Application() {

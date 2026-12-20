@@ -28,9 +28,17 @@ import com.mediax.downloader.browser.SearchProvider
 import com.mediax.downloader.domain.ResolutionOption
 import com.mediax.downloader.domain.SecurityHashHelper
 import com.mediax.downloader.player.MediaPlaybackController
+import com.mediax.downloader.runtime.BinaryFormat
+import com.mediax.downloader.runtime.RuntimeBinaryValidator
+import com.mediax.downloader.runtime.RuntimePackageId
+import com.mediax.downloader.runtime.RuntimePackageRecord
+import com.mediax.downloader.runtime.RuntimePackageStatus
+import com.mediax.downloader.runtime.RuntimePaths
+import com.mediax.downloader.runtime.RuntimeProcessEngine
 import com.mediax.downloader.termux.TermuxConnectionManager
 import com.mediax.downloader.termux.TermuxConstants
 import com.mediax.downloader.util.BraveBrowserHelper
+import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -474,5 +482,118 @@ class MediaXRobolectricTest {
         assertEquals("Extracted Audio • M4A", mediaItem.mediaMetadata.subtitle.toString())
         assertEquals("https://example.com/thumb.jpg", mediaItem.mediaMetadata.artworkUri.toString())
         assertEquals(true, mediaItem.mediaMetadata.isPlayable)
+    }
+
+    @Test
+    fun nativeRuntime_pathsManifestStorageAndValidatorWorkAccurately() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val paths = RuntimePaths(context)
+        assertTrue(paths.ensureDirectories())
+        paths.allSubdirs.forEach { assertTrue("Expected dir: ${it.name}", it.exists() && it.isDirectory) }
+
+        val fakeTemp = File(paths.tempDir, "stale.tmp").apply { writeText("tempdata") }
+        assertTrue(paths.computeStorageStats().tempBytes >= 8L)
+        assertTrue(paths.clearTempFiles() >= 1)
+        assertFalse(fakeTemp.exists())
+
+        val sha = RuntimeBinaryValidator.computeSha256(
+            File(paths.packagesDir, "test_sample.bin").apply { writeText("mediax-runtime") }
+        )
+        assertTrue(RuntimeBinaryValidator.verifySha256(File(paths.packagesDir, "test_sample.bin"), sha))
+        assertFalse(RuntimeBinaryValidator.verifySha256(File(paths.packagesDir, "test_sample.bin"), "0".repeat(64)))
+
+        val sums = """
+            $sha  yt-dlp
+            ${"a".repeat(64)}  yt-dlp_linux
+        """.trimIndent()
+        assertEquals(sha, RuntimeBinaryValidator.parseOfficialSha256Sums(sums, "yt-dlp"))
+        assertEquals(null, RuntimeBinaryValidator.parseOfficialSha256Sums(sums, "missing"))
+
+        // Synthetic 64-bit little-endian ELF ARM64 (e_machine = 183 = 0xB7)
+        val elfArm64 = ByteArray(24)
+        elfArm64[0] = 0x7F; elfArm64[1] = 'E'.code.toByte(); elfArm64[2] = 'L'.code.toByte(); elfArm64[3] = 'F'.code.toByte()
+        elfArm64[4] = 2 // 64-bit
+        elfArm64[5] = 1 // little-endian
+        elfArm64[18] = 183.toByte(); elfArm64[19] = 0
+        val elfFile = File(paths.packagesDir, "test_arm64.elf").apply { writeBytes(elfArm64) }
+        val elfInfo = RuntimeBinaryValidator.inspectBinary(elfFile, computeHash = false)
+        assertEquals(BinaryFormat.ELF, elfInfo.format)
+        assertEquals("arm64-v8a", elfInfo.architecture)
+        assertTrue(elfInfo.is64Bit)
+        assertTrue(RuntimeBinaryValidator.isAbiCompatible("arm64-v8a", listOf("arm64-v8a", "armeabi-v7a")))
+        assertFalse(RuntimeBinaryValidator.isAbiCompatible("x86_64", listOf("arm64-v8a")))
+
+        // Manifest round-trip
+        val record = RuntimePackageRecord(
+            packageId = RuntimePackageId.YTDLP,
+            status = RuntimePackageStatus.STAGED_NEEDS_PYTHON,
+            installedVersion = "2026.12.12",
+            sha256 = sha,
+            sha256Verified = true,
+            architecture = "noarch (python)",
+            sizeBytes = 14L,
+            resolvedPath = File(paths.packagesDir, "test_sample.bin").absolutePath
+        )
+        paths.saveManifest(listOf(record))
+        val loaded = paths.loadManifest()[RuntimePackageId.YTDLP]
+        assertEquals("2026.12.12", loaded?.installedVersion)
+        assertEquals(sha, loaded?.sha256)
+        assertTrue(loaded?.sha256Verified == true)
+
+        paths.appendLog("INFO", "TEST", "Runtime verified cleanly")
+        assertTrue(paths.readRecentLogs().any { it.tag == "TEST" && it.message.contains("verified") })
+
+        // Clean up temp test files
+        File(paths.packagesDir, "test_sample.bin").delete()
+        elfFile.delete()
+    }
+
+    @Test
+    fun runtimeProcessEngine_executesArgsSafelyAndParsesFfmpegProgress() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val paths = RuntimePaths(context)
+        val engine = RuntimeProcessEngine(paths)
+
+        val echoBin = listOf("/bin/echo", "/usr/bin/echo").firstOrNull { File(it).exists() }
+        if (echoBin != null) {
+            val res = engine.execute(
+                jobId = "echo_test",
+                label = "Echo Test",
+                executablePath = echoBin,
+                args = listOf("safe;arg"),
+                timeoutMs = 5_000L
+            )
+            assertTrue(res.isSuccess)
+            assertEquals("safe;arg", res.stdout.trim())
+        }
+
+        assertEquals(
+            listOf("-y", "-i", "in.mp4", "-vn", "-c:a", "aac", "out.m4a"),
+            RuntimeProcessEngine.buildAudioExtractArgs("in.mp4", "out.m4a", "aac")
+        )
+        assertEquals(
+            92_450L,
+            RuntimeProcessEngine.parseFfmpegProgressTimeMs("frame=120 fps=30 size=1024kB time=00:01:32.45 bitrate=500kbits/s")
+        )
+    }
+
+    @Test
+    fun runtimeManagerScreen_opensFromEnginesAndDisplaysCoreControls() {
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_tab_engines").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("engine_manager_list").performScrollToNode(hasTestTag("open_runtime_manager_button"))
+        composeTestRule.onNodeWithTag("open_runtime_manager_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("runtime_manager_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("runtime_overview_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("runtime_manager_list").performScrollToNode(hasTestTag("runtime_compatibility_card"))
+        composeTestRule.onNodeWithTag("runtime_compatibility_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("runtime_manager_list").performScrollToNode(hasTestTag("runtime_pkg_card_ffmpeg"))
+        composeTestRule.onNodeWithTag("runtime_pkg_card_ffmpeg").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("runtime_manager_list").performScrollToNode(hasTestTag("runtime_pkg_card_yt-dlp"))
+        composeTestRule.onNodeWithTag("runtime_pkg_card_yt-dlp").assertIsDisplayed()
     }
 }

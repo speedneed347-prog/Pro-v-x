@@ -60,6 +60,7 @@ object MediaXRoutes {
     const val ENGINES = "engines"
     const val VIDEO_PLAYER = "video_player"
     const val AUDIO_PLAYER = "audio_player"
+    const val RUNTIME_MANAGER = "runtime_manager"
 }
 
 private data class NavTab(
@@ -97,7 +98,9 @@ fun MediaXAppShell(
     val currentPlayingItem by viewModel.playbackController.currentItem.collectAsStateWithLifecycle()
     val isAudioOnlySession by viewModel.playbackController.isAudioOnlySession.collectAsStateWithLifecycle()
     val openPlayerCount by openPlayerTrigger.collectAsStateWithLifecycle()
-    val isFullScreenPlayer = currentRoute == MediaXRoutes.VIDEO_PLAYER || currentRoute == MediaXRoutes.AUDIO_PLAYER
+    val isFullScreenPlayer = currentRoute == MediaXRoutes.VIDEO_PLAYER ||
+        currentRoute == MediaXRoutes.AUDIO_PLAYER ||
+        currentRoute == MediaXRoutes.RUNTIME_MANAGER
 
     LaunchedEffect(openPlayerCount) {
         if (openPlayerCount > 0 && currentPlayingItem != null && !isFullScreenPlayer) {
@@ -216,7 +219,13 @@ fun MediaXAppShell(
                     composable(MediaXRoutes.ENGINES) {
                         EngineManagerScreen(
                             viewModel = viewModel,
-                            onRequestRunCommandPermission = onRequestRunCommandPermission
+                            onRequestRunCommandPermission = onRequestRunCommandPermission,
+                            onOpenRuntimeManager = { navController.navigate(MediaXRoutes.RUNTIME_MANAGER) }
+                        )
+                    }
+                    composable(MediaXRoutes.RUNTIME_MANAGER) {
+                        com.mediax.downloader.runtime.RuntimeManagerScreen(
+                            onBack = { navController.popBackStack() }
                         )
                     }
                     composable(MediaXRoutes.VIDEO_PLAYER) {
