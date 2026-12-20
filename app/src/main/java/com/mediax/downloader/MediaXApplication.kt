@@ -23,6 +23,8 @@ class AppContainer(context: Context) {
         .build()
 
     val termuxManager = TermuxConnectionManager(context.applicationContext)
+    val runtimeManager = com.mediax.downloader.runtime.RuntimePackageManager(context.applicationContext)
+    val nativeMediaEngine = com.mediax.downloader.runtime.NativeRuntimeMediaEngine(runtimeManager)
     val storage = PrivateMediaStorage(context.applicationContext)
     val preferences = MediaXPreferences(context.applicationContext)
     val repository = MediaXRepository(
@@ -30,10 +32,10 @@ class AppContainer(context: Context) {
         dao = database.mediaXDao(),
         termuxManager = termuxManager,
         storage = storage,
-        preferences = preferences
+        preferences = preferences,
+        nativeMediaEngine = nativeMediaEngine
     )
     val playbackController = MediaPlaybackController(context.applicationContext)
-    val runtimeManager = com.mediax.downloader.runtime.RuntimePackageManager(context.applicationContext)
 }
 
 class MediaXApplication : Application() {

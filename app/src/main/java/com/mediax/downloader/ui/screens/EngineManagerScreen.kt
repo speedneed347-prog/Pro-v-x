@@ -60,10 +60,12 @@ import com.example.R
 import com.mediax.downloader.domain.CommandLogEntry
 import com.mediax.downloader.domain.EngineProbeTarget
 import com.mediax.downloader.domain.EngineToolStatus
+import com.mediax.downloader.domain.ExecutionRuntimeMode
 import com.mediax.downloader.domain.InstallState
 import com.mediax.downloader.domain.TermuxEnvironmentStatus
 import com.mediax.downloader.ui.MaintenanceType
 import com.mediax.downloader.ui.MediaXViewModel
+import com.mediax.downloader.ui.components.RuntimeModeSwitcher
 
 @Composable
 fun EngineManagerScreen(
@@ -80,6 +82,8 @@ fun EngineManagerScreen(
     val logs by viewModel.commandLogs.collectAsStateWithLifecycle()
     val pendingMaintenance by viewModel.pendingMaintenance.collectAsStateWithLifecycle()
     val isMaintenanceRunning by viewModel.isMaintenanceRunning.collectAsStateWithLifecycle()
+    val executionRuntimeMode by viewModel.executionRuntimeMode.collectAsStateWithLifecycle()
+    val runtimeUiState by viewModel.runtimeUiState.collectAsStateWithLifecycle()
 
     pendingMaintenance?.let { action ->
         AlertDialog(
@@ -141,7 +145,11 @@ fun EngineManagerScreen(
                             style = MaterialTheme.typography.headlineSmall
                         )
                         Text(
-                            text = "Termux RUN_COMMAND • yt-dlp + FFmpeg/FFprobe",
+                            text = if (executionRuntimeMode == ExecutionRuntimeMode.NATIVE) {
+                                "Native Runtime • yt-dlp + FFmpeg/FFprobe"
+                            } else {
+                                "Termux RUN_COMMAND • yt-dlp + FFmpeg/FFprobe"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -163,6 +171,61 @@ fun EngineManagerScreen(
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Health Check")
+                    }
+                }
+            }
+
+            // Active Execution Runtime Switcher (Termux vs Bundled Native Runtime)
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("engine_runtime_switcher_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.runtime_mode_label),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = executionRuntimeMode.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        RuntimeModeSwitcher(
+                            selectedMode = executionRuntimeMode,
+                            onModeSelected = viewModel::setExecutionRuntimeMode,
+                            testTagPrefix = "engine_runtime_switch"
+                        )
+                        Text(
+                            text = if (executionRuntimeMode == ExecutionRuntimeMode.NATIVE) {
+                                stringResource(R.string.runtime_mode_native_desc) + " • Status: ${runtimeUiState.overallStatus.label}"
+                            } else {
+                                stringResource(R.string.runtime_mode_termux_desc)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

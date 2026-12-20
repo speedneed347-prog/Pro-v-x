@@ -7,6 +7,7 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.mediax.downloader.domain.DiscoveredMediaItem
+import com.mediax.downloader.domain.ExecutionRuntimeMode
 import com.mediax.downloader.domain.ExtractionResult
 import com.mediax.downloader.domain.MediaXError
 import com.mediax.downloader.domain.MediaXErrorType
@@ -15,6 +16,7 @@ import com.mediax.downloader.domain.ProcessorStatus
 import com.mediax.downloader.domain.ProcessorTask
 import com.mediax.downloader.domain.UrlValidationResult
 import com.mediax.downloader.domain.VideoDownloadConfig
+import com.mediax.downloader.runtime.NativeRuntimeMediaEngine
 import com.mediax.downloader.termux.TermuxConnectionManager
 import com.mediax.downloader.ytdlp.UrlValidator
 import com.mediax.downloader.ytdlp.WebViewMediaScanner
@@ -24,6 +26,7 @@ import com.mediax.downloader.ytdlp.YtDlpJsonParser
 import com.mediax.downloader.worker.DownloadPipelineWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -35,8 +38,15 @@ class MediaXRepository(
     val storage: PrivateMediaStorage,
     val preferences: MediaXPreferences,
     private val webpageProbe: WebpageDiagnosticProbe = WebpageDiagnosticProbe(),
-    private val webViewScanner: WebViewMediaScanner = WebViewMediaScanner(context)
+    private val webViewScanner: WebViewMediaScanner = WebViewMediaScanner(context),
+    private val nativeMediaEngine: NativeRuntimeMediaEngine? = null
 ) {
+
+    val executionRuntimeMode: Flow<ExecutionRuntimeMode> = preferences.executionRuntimeMode
+
+    suspend fun setExecutionRuntimeMode(mode: ExecutionRuntimeMode) {
+        preferences.setExecutionRuntimeMode(mode)
+    }
 
     val activeDownloads: Flow<List<DownloadTaskEntity>> = dao.observeActiveDownloads()
     val downloadHistory: Flow<List<DownloadTaskEntity>> = dao.observeDownloadHistory()
@@ -92,22 +102,41 @@ class MediaXRepository(
         )
 
         try {
-            val env = termuxManager.refreshEnvironmentAndHealth()
-            if (!env.isConnected) {
-                return@withContext ExtractionResult.Failure(
-                    sourceUrl = url,
-                    error = env.lastProbeError ?: MediaXError(MediaXErrorType.TERMUX_DISCONNECTED)
-                )
-            }
-            if (!termuxManager.ytDlpStatus.value.isReady) {
-                return@withContext ExtractionResult.Failure(
-                    sourceUrl = url,
-                    error = MediaXError(
-                        MediaXErrorType.YTDLP_EXECUTION_FAILURE,
-                        message = "yt-dlp executable is not installed or failed health check in Termux.",
-                        recoveryAction = "Open Engine Manager and install or repair yt-dlp."
+            val runtimeMode = preferences.executionRuntimeMode.first()
+            val useNative = runtimeMode == ExecutionRuntimeMode.NATIVE
+
+            if (useNative) {
+                val engine = nativeMediaEngine
+                    ?: return@withContext ExtractionResult.Failure(
+                        sourceUrl = url,
+                        error = MediaXError(
+                            MediaXErrorType.YTDLP_EXECUTION_FAILURE,
+                            message = "Native Runtime engine is unavailable in this build.",
+                            recoveryAction = "Switch back to Termux backend."
+                        )
                     )
-                )
+                val issue = engine.ensureReady(requireFfmpeg = false)
+                if (issue != null) {
+                    return@withContext ExtractionResult.Failure(sourceUrl = url, error = issue.error)
+                }
+            } else {
+                val env = termuxManager.refreshEnvironmentAndHealth()
+                if (!env.isConnected) {
+                    return@withContext ExtractionResult.Failure(
+                        sourceUrl = url,
+                        error = env.lastProbeError ?: MediaXError(MediaXErrorType.TERMUX_DISCONNECTED)
+                    )
+                }
+                if (!termuxManager.ytDlpStatus.value.isReady) {
+                    return@withContext ExtractionResult.Failure(
+                        sourceUrl = url,
+                        error = MediaXError(
+                            MediaXErrorType.YTDLP_EXECUTION_FAILURE,
+                            message = "yt-dlp executable is not installed or failed health check in Termux.",
+                            recoveryAction = "Open Engine Manager and install/repair yt-dlp, or switch to Native Runtime."
+                        )
+                    )
+                }
             }
 
             dao.clearProcessorsForTask(scanTaskId)
@@ -117,7 +146,11 @@ class MediaXRepository(
                     id = "$scanTaskId:${ProcessorCategory.YTDLP_EXTRACTION.name}",
                     taskId = scanTaskId,
                     categoryName = ProcessorCategory.YTDLP_EXTRACTION.name,
-                    currentOperation = ProcessorCategory.YTDLP_EXTRACTION.defaultOperation,
+                    currentOperation = if (useNative) {
+                        "Scanning via Native Runtime yt-dlp..."
+                    } else {
+                        ProcessorCategory.YTDLP_EXTRACTION.defaultOperation
+                    },
                     status = ProcessorStatus.RUNNING.name,
                     progressPercent = null,
                     speedText = null,
@@ -126,7 +159,11 @@ class MediaXRepository(
                 )
             )
 
-            val firstOutput = termuxManager.runMetadataExtraction(url)
+            val firstOutput = if (useNative) {
+                nativeMediaEngine!!.runMetadataExtraction(url)
+            } else {
+                termuxManager.runMetadataExtraction(url)
+            }
             var execResult = firstOutput.executionResult
             var metadataJson = firstOutput.metadataJson
             var verboseLog = firstOutput.verboseLog
@@ -145,7 +182,11 @@ class MediaXRepository(
                 ) {
                     val webViewUrls = webViewScanner.discoverMediaUrls(url)
                     if (webViewUrls.isNotEmpty()) {
-                        val wvOutput = termuxManager.runMetadataExtraction(url, webViewUrls)
+                        val wvOutput = if (useNative) {
+                            nativeMediaEngine!!.runMetadataExtraction(url, webViewUrls)
+                        } else {
+                            termuxManager.runMetadataExtraction(url, webViewUrls)
+                        }
                         if (wvOutput.executionResult.isSuccess && !wvOutput.metadataJson.isNullOrBlank()) {
                             val wvParsed = YtDlpJsonParser.parseMetadata(url, wvOutput.metadataJson, requireIdentifiedMediaUrl = true)
                             if (wvParsed is ExtractionResult.Success) {
@@ -261,6 +302,7 @@ class MediaXRepository(
     }
 
     suspend fun pauseDownload(taskId: String) = withContext(Dispatchers.IO) {
+        nativeMediaEngine?.cancelTask(taskId)
         WorkManager.getInstance(context).cancelUniqueWork("mediax_dl_$taskId")
         val existing = dao.getDownloadTask(taskId) ?: return@withContext
         dao.upsertDownloadTask(
@@ -288,6 +330,7 @@ class MediaXRepository(
     }
 
     suspend fun cancelDownload(taskId: String) = withContext(Dispatchers.IO) {
+        nativeMediaEngine?.cancelTask(taskId)
         WorkManager.getInstance(context).cancelUniqueWork("mediax_dl_$taskId")
         val existing = dao.getDownloadTask(taskId) ?: return@withContext
         dao.upsertDownloadTask(

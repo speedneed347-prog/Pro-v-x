@@ -94,13 +94,17 @@ import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldAccent
 import com.mediax.downloader.data.DownloadTaskEntity
 import com.mediax.downloader.data.DownloadTaskStatus
+import com.mediax.downloader.domain.ExecutionRuntimeMode
 import com.mediax.downloader.domain.ExtractionResult
 import com.mediax.downloader.domain.InstallState
 import com.mediax.downloader.domain.MediaXError
+import com.mediax.downloader.runtime.RuntimeOverallStatus
+import com.mediax.downloader.runtime.RuntimePackageId
 import com.mediax.downloader.ui.DownloaderMode
 import com.mediax.downloader.ui.MediaXViewModel
 import com.mediax.downloader.ui.components.DiscoveredMediaCard
 import com.mediax.downloader.ui.components.RunningProcessorsSection
+import com.mediax.downloader.ui.components.RuntimeModeSwitcher
 import com.mediax.downloader.ui.components.WebViewPageExplorerDialog
 
 @Composable
@@ -123,6 +127,12 @@ fun HomeScreen(
     val ytDlpStatus by viewModel.ytDlpStatus.collectAsStateWithLifecycle()
     val ffmpegStatus by viewModel.ffmpegStatus.collectAsStateWithLifecycle()
     val isAdvancedMode by viewModel.isAdvancedMode.collectAsStateWithLifecycle()
+    val executionRuntimeMode by viewModel.executionRuntimeMode.collectAsStateWithLifecycle()
+    val runtimeUiState by viewModel.runtimeUiState.collectAsStateWithLifecycle()
+
+    val nativeYtDlpPkg = runtimeUiState.packages.firstOrNull { it.packageId == RuntimePackageId.YTDLP }
+    val isNativeReady = runtimeUiState.overallStatus == RuntimeOverallStatus.READY ||
+        runtimeUiState.overallStatus == RuntimeOverallStatus.PARTIAL
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -136,13 +146,15 @@ fun HomeScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // 1. Header: Logo, Name, Termux status, yt-dlp status, Simple/Advanced mode switch
+            // 1. Header: Logo, Name, active runtime status, yt-dlp status, Simple/Advanced mode switch
             item {
+                val useNative = executionRuntimeMode == ExecutionRuntimeMode.NATIVE
                 HomeHeaderSection(
-                    isTermuxConnected = termuxStatus.isConnected,
-                    isYtDlpReady = ytDlpStatus.isReady,
-                    ytDlpVersion = ytDlpStatus.version,
-                    isChecking = ytDlpStatus.state == InstallState.CHECKING,
+                    runtimeMode = executionRuntimeMode,
+                    isBackendConnected = if (useNative) isNativeReady else termuxStatus.isConnected,
+                    isYtDlpReady = if (useNative) (nativeYtDlpPkg?.installedVersion != null) else ytDlpStatus.isReady,
+                    ytDlpVersion = if (useNative) nativeYtDlpPkg?.installedVersion else ytDlpStatus.version,
+                    isChecking = if (useNative) runtimeUiState.isBusy else (ytDlpStatus.state == InstallState.CHECKING),
                     isAdvancedMode = isAdvancedMode,
                     onToggleAdvanced = { viewModel.toggleAdvancedMode() },
                     onStatusClick = onOpenEngineManager
@@ -153,9 +165,11 @@ fun HomeScreen(
             item {
                 UrlInputSection(
                     mode = downloaderMode,
+                    runtimeMode = executionRuntimeMode,
                     urlInput = urlInput,
                     isScanning = isScanning,
                     onModeChanged = viewModel::setDownloaderMode,
+                    onRuntimeModeChanged = viewModel::setExecutionRuntimeMode,
                     onUrlChanged = viewModel::onUrlInputChanged,
                     onPasteClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -171,7 +185,8 @@ fun HomeScreen(
                 )
             }
 
-            val needsPackageSetup = termuxStatus.isConnected &&
+            val needsPackageSetup = executionRuntimeMode == ExecutionRuntimeMode.TERMUX &&
+                termuxStatus.isConnected &&
                 (!ytDlpStatus.isReady || !ffmpegStatus.isReady || !termuxStatus.hasHtmlExtractorPackages)
             if (needsPackageSetup) {
                 item {
@@ -333,7 +348,8 @@ fun HomeScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeHeaderSection(
-    isTermuxConnected: Boolean,
+    runtimeMode: ExecutionRuntimeMode,
+    isBackendConnected: Boolean,
     isYtDlpReady: Boolean,
     ytDlpVersion: String?,
     isChecking: Boolean,
@@ -535,8 +551,12 @@ private fun HomeHeaderSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     StatusPill(
-                        label = if (isTermuxConnected) "Termux Connected" else "Termux Disconnected",
-                        isHealthy = isTermuxConnected,
+                        label = if (runtimeMode == ExecutionRuntimeMode.NATIVE) {
+                            if (isBackendConnected) "Native Ready" else "Native Setup"
+                        } else {
+                            if (isBackendConnected) "Termux Connected" else "Termux Disconnected"
+                        },
+                        isHealthy = isBackendConnected,
                         isChecking = isChecking,
                         onClick = onStatusClick,
                         modifier = Modifier
@@ -639,9 +659,11 @@ private fun StatusPill(
 @Composable
 private fun UrlInputSection(
     mode: DownloaderMode,
+    runtimeMode: ExecutionRuntimeMode,
     urlInput: String,
     isScanning: Boolean,
     onModeChanged: (DownloaderMode) -> Unit,
+    onRuntimeModeChanged: (ExecutionRuntimeMode) -> Unit,
     onUrlChanged: (String) -> Unit,
     onPasteClick: () -> Unit,
     onClearClick: () -> Unit,
@@ -655,6 +677,34 @@ private fun UrlInputSection(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
+            // Runtime Backend Switcher (Termux vs Bundled Native Runtime)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.runtime_mode_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = runtimeMode.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            RuntimeModeSwitcher(
+                selectedMode = runtimeMode,
+                onModeSelected = onRuntimeModeChanged,
+                testTagPrefix = "home_runtime_switch"
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
             // Two-mode Downloader Selector
             Surface(
                 shape = MaterialTheme.shapes.medium,

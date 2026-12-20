@@ -70,6 +70,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.mediax.downloader.domain.ExecutionRuntimeMode
+import com.mediax.downloader.ui.components.RuntimeModeSwitcher
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -83,6 +85,7 @@ fun RuntimeManagerScreen(
     BackHandler { onBack() }
 
     val state by runtimeViewModel.uiState.collectAsStateWithLifecycle()
+    val executionRuntimeMode by runtimeViewModel.executionRuntimeMode.collectAsStateWithLifecycle()
     var pendingUninstall by remember { mutableStateOf<RuntimePackageRecord?>(null) }
 
     LaunchedEffect(Unit) {
@@ -189,6 +192,8 @@ fun RuntimeManagerScreen(
                 item {
                     RuntimeOverviewCard(
                         state = state,
+                        executionRuntimeMode = executionRuntimeMode,
+                        onExecutionRuntimeModeChange = runtimeViewModel::setExecutionRuntimeMode,
                         onVerifyRuntime = runtimeViewModel::verifyAll,
                         onRepair = runtimeViewModel::repairRuntime,
                         onCheckGitHub = runtimeViewModel::checkGitHubConnection,
@@ -321,6 +326,8 @@ fun RuntimeManagerScreen(
 @Composable
 private fun RuntimeOverviewCard(
     state: RuntimeUiState,
+    executionRuntimeMode: ExecutionRuntimeMode,
+    onExecutionRuntimeModeChange: (ExecutionRuntimeMode) -> Unit,
     onVerifyRuntime: () -> Unit,
     onRepair: () -> Unit,
     onCheckGitHub: () -> Unit,
@@ -365,6 +372,18 @@ private fun RuntimeOverviewCard(
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
                 }
             }
+
+            Text(
+                text = "Active Downloader Runtime: ${executionRuntimeMode.label}",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            RuntimeModeSwitcher(
+                selectedMode = executionRuntimeMode,
+                onModeSelected = onExecutionRuntimeModeChange,
+                testTagPrefix = "runtime_manager_switch"
+            )
 
             state.activeOperationLabel?.let { op ->
                 Text(op, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)

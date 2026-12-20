@@ -25,12 +25,12 @@ data class OfficialYtDlpRelease(
 
 class RuntimePackageManager(
     private val context: Context,
-    private val paths: RuntimePaths = RuntimePaths(context),
+    val paths: RuntimePaths = RuntimePaths(context),
     val processEngine: RuntimeProcessEngine = RuntimeProcessEngine(paths),
     private val httpClient: OkHttpClient = RuntimeNetworkDiagnostics.createResilientHttpClient { fallbackMsg ->
         paths.appendLog("INFO", "DNS", fallbackMsg)
     },
-    private val bundleExtractor: RuntimeBundleExtractor = RuntimeBundleExtractor(context, paths)
+    val bundleExtractor: RuntimeBundleExtractor = RuntimeBundleExtractor(context, paths)
 ) {
 
     private val _uiState = MutableStateFlow(RuntimeUiState())

@@ -17,13 +17,16 @@ import com.mediax.downloader.data.FfprobeParser
 import com.mediax.downloader.data.LibraryMediaType
 import com.mediax.downloader.data.MediaLibraryEntity
 import com.mediax.downloader.data.ProcessorTaskEntity
+import com.mediax.downloader.domain.ExecutionRuntimeMode
 import com.mediax.downloader.domain.MediaXError
 import com.mediax.downloader.domain.MediaXErrorType
 import com.mediax.downloader.domain.ProcessorCategory
 import com.mediax.downloader.domain.ProcessorStatus
 import com.mediax.downloader.domain.StreamMode
 import com.mediax.downloader.data.MediaXRepository
+import com.mediax.downloader.termux.IpcEvent
 import com.mediax.downloader.ytdlp.YtDlpJsonParser
+import kotlinx.coroutines.flow.first
 import java.util.UUID
 
 class DownloadPipelineWorker(
@@ -44,8 +47,17 @@ class DownloadPipelineWorker(
             return Result.success()
         }
 
+        val runtimeMode = container.preferences.executionRuntimeMode.first()
+        val useNative = runtimeMode == ExecutionRuntimeMode.NATIVE
+        val nativeEngine = container.nativeMediaEngine
+
         try {
-            setForeground(createForegroundInfo(task.title, "Starting yt-dlp download..."))
+            setForeground(
+                createForegroundInfo(
+                    task.title,
+                    if (useNative) "Starting download via Native Runtime..." else "Starting download via Termux..."
+                )
+            )
         } catch (_: Exception) {
             // Notification permission may be denied on Android 13+; continue execution where OS permits.
         }
@@ -63,45 +75,60 @@ class DownloadPipelineWorker(
             return Result.failure()
         }
 
-        val env = termux.refreshEnvironmentAndHealth()
-        if (!env.isConnected || !termux.ytDlpStatus.value.isReady) {
-            val err = env.lastProbeError ?: MediaXError(MediaXErrorType.YTDLP_EXECUTION_FAILURE)
-            dao.upsertDownloadTask(
-                task.copy(
-                    status = DownloadTaskStatus.FAILED.name,
-                    errorType = err.type.name,
-                    errorMessage = err.message,
-                    updatedAtMs = System.currentTimeMillis()
-                )
-            )
-            return Result.failure()
-        }
-
         val needsFfmpeg = task.streamMode == StreamMode.VIDEO_AUDIO.name || task.streamMode == StreamMode.AUDIO_ONLY.name
-        if (needsFfmpeg && !termux.ffmpegStatus.value.isReady) {
-            val err = MediaXError(MediaXErrorType.FFMPEG_UNAVAILABLE)
-            dao.upsertDownloadTask(
-                task.copy(
-                    status = DownloadTaskStatus.FAILED.name,
-                    errorType = err.type.name,
-                    errorMessage = err.message,
-                    updatedAtMs = System.currentTimeMillis()
+        if (useNative) {
+            val issue = nativeEngine.ensureReady(requireFfmpeg = needsFfmpeg)
+            if (issue != null) {
+                dao.upsertDownloadTask(
+                    task.copy(
+                        status = DownloadTaskStatus.FAILED.name,
+                        errorType = issue.error.type.name,
+                        errorMessage = issue.error.message,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
                 )
-            )
-            return Result.failure()
-        }
+                return Result.failure()
+            }
+        } else {
+            val env = termux.refreshEnvironmentAndHealth()
+            if (!env.isConnected || !termux.ytDlpStatus.value.isReady) {
+                val err = env.lastProbeError ?: MediaXError(MediaXErrorType.YTDLP_EXECUTION_FAILURE)
+                dao.upsertDownloadTask(
+                    task.copy(
+                        status = DownloadTaskStatus.FAILED.name,
+                        errorType = err.type.name,
+                        errorMessage = err.message,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+                return Result.failure()
+            }
 
-        if (!termux.ffprobeStatus.value.isReady) {
-            val err = MediaXError(MediaXErrorType.FFPROBE_UNAVAILABLE)
-            dao.upsertDownloadTask(
-                task.copy(
-                    status = DownloadTaskStatus.FAILED.name,
-                    errorType = err.type.name,
-                    errorMessage = err.message,
-                    updatedAtMs = System.currentTimeMillis()
+            if (needsFfmpeg && !termux.ffmpegStatus.value.isReady) {
+                val err = MediaXError(MediaXErrorType.FFMPEG_UNAVAILABLE)
+                dao.upsertDownloadTask(
+                    task.copy(
+                        status = DownloadTaskStatus.FAILED.name,
+                        errorType = err.type.name,
+                        errorMessage = err.message,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
                 )
-            )
-            return Result.failure()
+                return Result.failure()
+            }
+
+            if (!termux.ffprobeStatus.value.isReady) {
+                val err = MediaXError(MediaXErrorType.FFPROBE_UNAVAILABLE)
+                dao.upsertDownloadTask(
+                    task.copy(
+                        status = DownloadTaskStatus.FAILED.name,
+                        errorType = err.type.name,
+                        errorMessage = err.message,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+                return Result.failure()
+            }
         }
 
         val now = System.currentTimeMillis()
@@ -125,7 +152,11 @@ class DownloadPipelineWorker(
                 id = "$taskId:${initialCategory.name}",
                 taskId = taskId,
                 categoryName = initialCategory.name,
-                currentOperation = initialCategory.defaultOperation,
+                currentOperation = if (useNative) {
+                    "Downloading via Native Runtime..."
+                } else {
+                    initialCategory.defaultOperation
+                },
                 status = ProcessorStatus.RUNNING.name,
                 progressPercent = null,
                 speedText = null,
@@ -138,79 +169,93 @@ class DownloadPipelineWorker(
         val headerPrefs = applicationContext.getSharedPreferences(MediaXRepository.PREFS_TASK_HEADERS, Context.MODE_PRIVATE)
         val refererUrl = headerPrefs.getString("referer_$taskId", null)
 
-        val (execResult, ffprobeJson, uploadError) = termux.runDownloadPipeline(
-            taskId = taskId,
-            url = task.webpageUrl,
-            formatSelector = task.formatSelector,
-            targetExtension = task.containerExt,
-            streamMode = task.streamMode,
-            destinationFile = destFile,
-            refererUrl = refererUrl
-        ) { event ->
+        val progressHandler: suspend (IpcEvent) -> Unit = { event ->
             val currentTask = dao.getDownloadTask(taskId)
-            if (currentTask?.status == DownloadTaskStatus.CANCELLED.name ||
-                currentTask?.status == DownloadTaskStatus.PAUSED.name
+            if (currentTask?.status != DownloadTaskStatus.CANCELLED.name &&
+                currentTask?.status != DownloadTaskStatus.PAUSED.name
             ) {
-                return@runDownloadPipeline
-            }
+                val eventTime = System.currentTimeMillis()
+                val category = runCatching { ProcessorCategory.valueOf(event.stage) }.getOrNull()
+                    ?: initialCategory
+                val status = runCatching { ProcessorStatus.valueOf(event.status) }.getOrNull()
+                    ?: ProcessorStatus.RUNNING
 
-            val eventTime = System.currentTimeMillis()
-            val category = runCatching { ProcessorCategory.valueOf(event.stage) }.getOrNull()
-                ?: initialCategory
-            val status = runCatching { ProcessorStatus.valueOf(event.status) }.getOrNull()
-                ?: ProcessorStatus.RUNNING
+                if (status == ProcessorStatus.COMPLETED) {
+                    dao.upsertProcessorTask(
+                        ProcessorTaskEntity(
+                            id = "$taskId:${category.name}",
+                            taskId = taskId,
+                            categoryName = category.name,
+                            currentOperation = event.message.ifBlank { category.defaultOperation },
+                            status = ProcessorStatus.COMPLETED.name,
+                            progressPercent = 100f,
+                            speedText = null,
+                            startedAtMs = eventTime,
+                            updatedAtMs = eventTime
+                        )
+                    )
+                } else {
+                    dao.upsertProcessorTask(
+                        ProcessorTaskEntity(
+                            id = "$taskId:${category.name}",
+                            taskId = taskId,
+                            categoryName = category.name,
+                            currentOperation = event.message.ifBlank { category.defaultOperation },
+                            status = status.name,
+                            progressPercent = event.progressPercent,
+                            speedText = event.speedText,
+                            startedAtMs = eventTime,
+                            updatedAtMs = eventTime
+                        )
+                    )
+                }
 
-            if (status == ProcessorStatus.COMPLETED) {
-                dao.upsertProcessorTask(
-                    ProcessorTaskEntity(
-                        id = "$taskId:${category.name}",
-                        taskId = taskId,
-                        categoryName = category.name,
-                        currentOperation = event.message.ifBlank { category.defaultOperation },
-                        status = ProcessorStatus.COMPLETED.name,
-                        progressPercent = 100f,
-                        speedText = null,
-                        startedAtMs = eventTime,
-                        updatedAtMs = eventTime
+                if (category == ProcessorCategory.VIDEO_DOWNLOAD || category == ProcessorCategory.AUDIO_DOWNLOAD) {
+                    dao.upsertDownloadTask(
+                        (currentTask ?: task).copy(
+                            status = DownloadTaskStatus.DOWNLOADING.name,
+                            progressPercent = event.progressPercent,
+                            speedText = event.speedText,
+                            etaText = event.etaText,
+                            updatedAtMs = eventTime
+                        )
                     )
-                )
-            } else {
-                dao.upsertProcessorTask(
-                    ProcessorTaskEntity(
-                        id = "$taskId:${category.name}",
-                        taskId = taskId,
-                        categoryName = category.name,
-                        currentOperation = event.message.ifBlank { category.defaultOperation },
-                        status = status.name,
-                        progressPercent = event.progressPercent,
-                        speedText = event.speedText,
-                        startedAtMs = eventTime,
-                        updatedAtMs = eventTime
+                } else if (category == ProcessorCategory.FFMPEG_PROCESSING || category == ProcessorCategory.FFPROBE_VERIFICATION) {
+                    dao.upsertDownloadTask(
+                        (currentTask ?: task).copy(
+                            status = DownloadTaskStatus.PROCESSING.name,
+                            progressPercent = event.progressPercent,
+                            speedText = null,
+                            etaText = null,
+                            updatedAtMs = eventTime
+                        )
                     )
-                )
+                }
             }
+        }
 
-            if (category == ProcessorCategory.VIDEO_DOWNLOAD || category == ProcessorCategory.AUDIO_DOWNLOAD) {
-                dao.upsertDownloadTask(
-                    (currentTask ?: task).copy(
-                        status = DownloadTaskStatus.DOWNLOADING.name,
-                        progressPercent = event.progressPercent,
-                        speedText = event.speedText,
-                        etaText = event.etaText,
-                        updatedAtMs = eventTime
-                    )
-                )
-            } else if (category == ProcessorCategory.FFMPEG_PROCESSING || category == ProcessorCategory.FFPROBE_VERIFICATION) {
-                dao.upsertDownloadTask(
-                    (currentTask ?: task).copy(
-                        status = DownloadTaskStatus.PROCESSING.name,
-                        progressPercent = event.progressPercent,
-                        speedText = null,
-                        etaText = null,
-                        updatedAtMs = eventTime
-                    )
-                )
-            }
+        val (execResult, ffprobeJson, uploadError) = if (useNative) {
+            nativeEngine.runDownloadPipeline(
+                taskId = taskId,
+                url = task.webpageUrl,
+                formatSelector = task.formatSelector,
+                targetExtension = task.containerExt,
+                streamMode = task.streamMode,
+                destinationFile = destFile,
+                refererUrl = refererUrl,
+                onProgressEvent = progressHandler
+            )
+        } else {
+            termux.runDownloadPipeline(
+                taskId = taskId,
+                url = task.webpageUrl,
+                formatSelector = task.formatSelector,
+                targetExtension = task.containerExt,
+                streamMode = task.streamMode,
+                destinationFile = destFile,
+                refererUrl = refererUrl,
+                onProgressEvent = progressHandler
+            )
         }
 
         val postTask = dao.getDownloadTask(taskId) ?: task

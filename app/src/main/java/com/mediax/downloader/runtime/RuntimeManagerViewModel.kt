@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mediax.downloader.MediaXApplication
+import com.mediax.downloader.domain.ExecutionRuntimeMode
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -12,7 +13,15 @@ import kotlinx.coroutines.launch
 
 class RuntimeManagerViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val manager = (application as MediaXApplication).container.runtimeManager
+    private val container = (application as MediaXApplication).container
+    private val manager = container.runtimeManager
+
+    val executionRuntimeMode: StateFlow<ExecutionRuntimeMode> = container.preferences.executionRuntimeMode
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = ExecutionRuntimeMode.TERMUX
+        )
 
     val uiState: StateFlow<RuntimeUiState> = combine(
         manager.uiState,
@@ -24,6 +33,12 @@ class RuntimeManagerViewModel(application: Application) : AndroidViewModel(appli
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = manager.uiState.value
     )
+
+    fun setExecutionRuntimeMode(mode: ExecutionRuntimeMode) {
+        viewModelScope.launch {
+            container.preferences.setExecutionRuntimeMode(mode)
+        }
+    }
 
     fun refresh() {
         viewModelScope.launch { manager.refreshState() }

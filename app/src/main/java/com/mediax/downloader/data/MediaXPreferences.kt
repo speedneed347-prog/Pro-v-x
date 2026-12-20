@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.mediax.downloader.domain.ExecutionRuntimeMode
 import com.mediax.downloader.domain.LockLayer
 import com.mediax.downloader.domain.LockType
 import com.mediax.downloader.domain.SecurityHashHelper
@@ -23,6 +24,7 @@ data class StoredLockMetadata(
 
 class MediaXPreferences(private val context: Context) {
     private val keyAdvancedMode = booleanPreferencesKey("is_advanced_mode")
+    private val keyExecutionRuntime = stringPreferencesKey("execution_runtime_mode")
 
     private val keyPrimaryType = stringPreferencesKey("lock_primary_type")
     private val keyPrimarySalt = stringPreferencesKey("lock_primary_salt")
@@ -34,6 +36,11 @@ class MediaXPreferences(private val context: Context) {
 
     val isAdvancedMode: Flow<Boolean> = context.mediaXDataStore.data.map { prefs ->
         prefs[keyAdvancedMode] ?: false
+    }
+
+    val executionRuntimeMode: Flow<ExecutionRuntimeMode> = context.mediaXDataStore.data.map { prefs ->
+        val raw = prefs[keyExecutionRuntime] ?: ExecutionRuntimeMode.TERMUX.name
+        runCatching { ExecutionRuntimeMode.valueOf(raw) }.getOrDefault(ExecutionRuntimeMode.TERMUX)
     }
 
     val lockMetadata: Flow<StoredLockMetadata> = context.mediaXDataStore.data.map { prefs ->
@@ -50,6 +57,12 @@ class MediaXPreferences(private val context: Context) {
     suspend fun setAdvancedMode(enabled: Boolean) {
         context.mediaXDataStore.edit { prefs ->
             prefs[keyAdvancedMode] = enabled
+        }
+    }
+
+    suspend fun setExecutionRuntimeMode(mode: ExecutionRuntimeMode) {
+        context.mediaXDataStore.edit { prefs ->
+            prefs[keyExecutionRuntime] = mode.name
         }
     }
 

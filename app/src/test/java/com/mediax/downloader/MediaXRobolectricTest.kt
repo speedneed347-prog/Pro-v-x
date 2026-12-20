@@ -17,8 +17,10 @@ import com.mediax.downloader.data.DownloadTaskEntity
 import com.mediax.downloader.data.DownloadTaskStatus
 import com.mediax.downloader.data.MediaLibraryEntity
 import com.mediax.downloader.data.MediaXDatabase
+import com.mediax.downloader.data.MediaXPreferences
 import com.mediax.downloader.data.PrivateMediaStorage
 import com.mediax.downloader.data.ProcessorTaskEntity
+import com.mediax.downloader.domain.ExecutionRuntimeMode
 import com.mediax.downloader.domain.ProcessorCategory
 import com.mediax.downloader.domain.ProcessorStatus
 import com.mediax.downloader.browser.BrowserAdFilter
@@ -30,6 +32,7 @@ import com.mediax.downloader.domain.SecurityHashHelper
 import com.mediax.downloader.player.MediaPlaybackController
 import com.mediax.downloader.runtime.BinaryFormat
 import com.mediax.downloader.runtime.HttpStatusException
+import com.mediax.downloader.runtime.NativeRuntimeMediaEngine
 import com.mediax.downloader.runtime.RuntimeBinaryValidator
 import com.mediax.downloader.runtime.RuntimeNetworkDiagnostics
 import com.mediax.downloader.runtime.RuntimePackageId
@@ -281,11 +284,13 @@ class MediaXRobolectricTest {
         composeTestRule.onNodeWithTag("home_screen_list").performScrollToNode(hasTestTag("single_video_mode_tab"))
         composeTestRule.onNodeWithTag("single_video_mode_tab").assertIsDisplayed()
         composeTestRule.onNodeWithTag("page_explorer_mode_tab").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_screen_list").performScrollToNode(hasTestTag("quick_download_button"))
         composeTestRule.onNodeWithTag("quick_download_button").assertIsDisplayed()
 
         // Switch to Page Explorer mode and confirm Explore Page button appears
         composeTestRule.onNodeWithTag("page_explorer_mode_tab").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_screen_list").performScrollToNode(hasTestTag("open_page_explorer_button"))
         composeTestRule.onNodeWithTag("open_page_explorer_button").assertIsDisplayed()
 
         // Open integrated in-app Browser tab
@@ -721,4 +726,84 @@ class MediaXRobolectricTest {
             pyOut.deleteRecursively()
         }
     }
+
+    @Test
+    fun executionRuntimePreference_persistsSwitchBetweenTermuxAndNative() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = MediaXPreferences(context)
+        prefs.setExecutionRuntimeMode(ExecutionRuntimeMode.TERMUX)
+        assertEquals(ExecutionRuntimeMode.TERMUX, prefs.executionRuntimeMode.first())
+
+        prefs.setExecutionRuntimeMode(ExecutionRuntimeMode.NATIVE)
+        assertEquals(ExecutionRuntimeMode.NATIVE, prefs.executionRuntimeMode.first())
+
+        prefs.setExecutionRuntimeMode(ExecutionRuntimeMode.TERMUX)
+        assertEquals(ExecutionRuntimeMode.TERMUX, prefs.executionRuntimeMode.first())
+    }
+
+    @Test
+    fun nativeRuntimeMediaEngine_buildsSafeArgsForMetadataVideoAndAudio() {
+        val metaArgs = NativeRuntimeMediaEngine.buildMetadataArgs(
+            ytDlpPath = "/files/runtime/packages/yt-dlp",
+            targetUrl = "https://example.com/watch?v=1",
+            ffmpegPath = "/native/libffmpeg.so",
+            qjsPath = "/native/libqjs.so",
+            refererUrl = "https://example.com/"
+        )
+        assertTrue(metaArgs.contains("--dump-single-json"))
+        assertTrue(metaArgs.contains("--ffmpeg-location"))
+        assertTrue(metaArgs.contains("/native/libffmpeg.so"))
+        assertTrue(metaArgs.contains("--js-runtimes"))
+        assertTrue(metaArgs.contains("quickjs:/native/libqjs.so"))
+        assertTrue(metaArgs.contains("--referer"))
+        assertEquals("--", metaArgs[metaArgs.size - 2])
+        assertEquals("https://example.com/watch?v=1", metaArgs.last())
+
+        val videoArgs = NativeRuntimeMediaEngine.buildDownloadArgs(
+            ytDlpPath = "/files/runtime/packages/yt-dlp",
+            targetUrl = "https://example.com/v",
+            formatSelector = "bv[height<=2160]+ba/best",
+            targetExtension = "mp4",
+            streamMode = "VIDEO_AUDIO",
+            outputTemplate = "/tmp/media.%(ext)s",
+            ffmpegPath = "/native/libffmpeg.so",
+            qjsPath = "/native/libqjs.so"
+        )
+        assertTrue(videoArgs.contains("--newline"))
+        assertTrue(videoArgs.contains("--progress"))
+        assertTrue(videoArgs.contains("-f"))
+        assertTrue(videoArgs.contains("bv[height<=2160]+ba/best"))
+        assertTrue(videoArgs.contains("--merge-output-format"))
+        assertTrue(videoArgs.contains("mp4"))
+
+        val audioArgs = NativeRuntimeMediaEngine.buildDownloadArgs(
+            ytDlpPath = "/files/runtime/packages/yt-dlp",
+            targetUrl = "https://example.com/a",
+            formatSelector = "ba/best",
+            targetExtension = "m4a",
+            streamMode = "AUDIO_ONLY",
+            outputTemplate = "/tmp/media.%(ext)s"
+        )
+        assertTrue(audioArgs.contains("-x"))
+        assertTrue(audioArgs.contains("--audio-format"))
+        assertTrue(audioArgs.contains("m4a"))
+    }
+
+    @Test
+    fun runtimeModeSwitcher_displaysAndSwitchesOnHomeAndEngines() {
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_screen_list").performScrollToNode(hasTestTag("home_runtime_switch_native"))
+        composeTestRule.onNodeWithTag("home_runtime_switch_native").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_runtime_switch_native").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("nav_tab_engines").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("engine_runtime_switcher_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("engine_runtime_switch_termux").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("engine_runtime_switch_native").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("engine_runtime_switch_termux").performClick()
+        composeTestRule.waitForIdle()
+    }
 }
+

@@ -166,3 +166,9 @@ sealed class UrlValidationResult {
     data class Valid(val normalizedUrl: String) : UrlValidationResult()
     data class Invalid(val error: MediaXError) : UrlValidationResult()
 }
+
+enum class ExecutionRuntimeMode(val label: String, val shortLabel: String) {
+    TERMUX("Termux Backend", "Termux"),
+    NATIVE("Native Runtime", "Native")
+}
+

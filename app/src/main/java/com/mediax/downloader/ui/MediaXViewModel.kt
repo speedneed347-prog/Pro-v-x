@@ -12,6 +12,7 @@ import com.mediax.downloader.domain.CommandLogEntry
 import com.mediax.downloader.domain.DiscoveredMediaItem
 import com.mediax.downloader.domain.EngineProbeTarget
 import com.mediax.downloader.domain.EngineToolStatus
+import com.mediax.downloader.domain.ExecutionRuntimeMode
 import com.mediax.downloader.domain.ExtractionResult
 import com.mediax.downloader.domain.LockLayer
 import com.mediax.downloader.domain.LockType
@@ -23,6 +24,7 @@ import com.mediax.downloader.domain.ResolutionOption
 import com.mediax.downloader.domain.StreamMode
 import com.mediax.downloader.domain.TermuxEnvironmentStatus
 import com.mediax.downloader.domain.VideoDownloadConfig
+import com.mediax.downloader.runtime.RuntimeUiState
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -115,6 +117,11 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
     val isAdvancedMode: StateFlow<Boolean> = container.preferences.isAdvancedMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val executionRuntimeMode: StateFlow<ExecutionRuntimeMode> = container.preferences.executionRuntimeMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ExecutionRuntimeMode.TERMUX)
+
+    val runtimeUiState: StateFlow<RuntimeUiState> = container.runtimeManager.uiState
+
     val runningProcessors: StateFlow<List<ProcessorTask>> = repository.runningProcessors
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -199,6 +206,20 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleAdvancedMode() {
         viewModelScope.launch {
             container.preferences.setAdvancedMode(!isAdvancedMode.value)
+        }
+    }
+
+    fun setExecutionRuntimeMode(mode: ExecutionRuntimeMode) {
+        if (executionRuntimeMode.value == mode) return
+        viewModelScope.launch {
+            repository.setExecutionRuntimeMode(mode)
+            _uiError.value = null
+            if (mode == ExecutionRuntimeMode.NATIVE) {
+                container.runtimeManager.refreshState()
+                _snackbarEvents.tryEmit("Switched to Native Runtime (bundled ARM64)")
+            } else {
+                _snackbarEvents.tryEmit("Switched to Termux Backend")
+            }
         }
     }
 

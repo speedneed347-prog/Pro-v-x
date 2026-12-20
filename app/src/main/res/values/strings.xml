@@ -36,4 +36,9 @@
     <string name="hidden_vault_title">Hidden Vault</string>
     <string name="lock_settings_desc">Lock Settings</string>
     <string name="tab_audio_library">Audio</string>
+    <string name="runtime_mode_label">Execution Runtime</string>
+    <string name="runtime_mode_termux">Termux</string>
+    <string name="runtime_mode_native">Native</string>
+    <string name="runtime_mode_termux_desc">External Termux RUN_COMMAND bridge</string>
+    <string name="runtime_mode_native_desc">Bundled ARM64 Python, FFmpeg, FFprobe &amp; yt-dlp</string>
 </resources>
