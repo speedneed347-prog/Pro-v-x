@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.MainActivity
+import com.mediax.downloader.data.AudioLibraryExtractor
 import com.mediax.downloader.data.DownloadTaskEntity
 import com.mediax.downloader.data.DownloadTaskStatus
 import com.mediax.downloader.data.MediaLibraryEntity
@@ -24,7 +25,9 @@ import com.mediax.downloader.browser.BrowserAdFilter
 import com.mediax.downloader.browser.BrowserUrlUtils
 import com.mediax.downloader.browser.ParsedBrowserInput
 import com.mediax.downloader.browser.SearchProvider
+import com.mediax.downloader.domain.ResolutionOption
 import com.mediax.downloader.domain.SecurityHashHelper
+import com.mediax.downloader.player.MediaPlaybackController
 import com.mediax.downloader.termux.TermuxConnectionManager
 import com.mediax.downloader.termux.TermuxConstants
 import com.mediax.downloader.util.BraveBrowserHelper
@@ -302,5 +305,139 @@ class MediaXRobolectricTest {
         assertTrue(BrowserAdFilter.shouldBlock("https://www.google-analytics.com/analytics.js", "example.com", false))
         assertFalse(BrowserAdFilter.shouldBlock("https://doubleclick.net/", "doubleclick.net", true))
         assertFalse(BrowserAdFilter.shouldBlock("https://cdn.example.com/main.js", "example.com", false))
+    }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun videoPlayer4k_trackSelectorAndResolutionBadgesWorkAccurately() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val selector = MediaPlaybackController.build4kTrackSelector(context)
+        val params = selector.parameters
+        assertEquals(MediaPlaybackController.MAX_4K_WIDTH, params.maxVideoWidth)
+        assertEquals(MediaPlaybackController.MAX_4K_HEIGHT, params.maxVideoHeight)
+        assertEquals(MediaPlaybackController.MAX_4K_FPS, params.maxVideoFrameRate)
+        assertEquals(Int.MAX_VALUE, params.viewportWidth)
+        assertEquals(Int.MAX_VALUE, params.viewportHeight)
+        assertTrue(params.exceedVideoConstraintsIfNecessary)
+
+        assertTrue(MediaPlaybackController.is4kDimensions(3840, 2160))
+        assertTrue(MediaPlaybackController.is4kDimensions(4096, 2160))
+        assertTrue(MediaPlaybackController.is4kDimensions(2160, 3840))
+        assertFalse(MediaPlaybackController.is4kDimensions(1920, 1080))
+        assertFalse(MediaPlaybackController.is4kDimensions(0, 0))
+
+        assertEquals("4K • 2160p", MediaPlaybackController.formatResolutionBadge(3840, 2160, 30f))
+        assertEquals("4K • 2160p 60fps", MediaPlaybackController.formatResolutionBadge(4096, 2160, 59.94f))
+        assertEquals("4K • 2160p", MediaPlaybackController.formatResolutionBadge(2160, 3840, 24f))
+        assertEquals("2K • 1440p", MediaPlaybackController.formatResolutionBadge(2560, 1440, 30f))
+        assertEquals("FHD • 1080p", MediaPlaybackController.formatResolutionBadge(1920, 1080, 30f))
+        assertEquals("HD • 720p", MediaPlaybackController.formatResolutionBadge(1280, 720, 29.97f))
+        assertEquals("480p", MediaPlaybackController.formatResolutionBadge(854, 480, 24f))
+        assertEquals(null, MediaPlaybackController.formatResolutionBadge(0, 0, 0f))
+
+        assertEquals("HEVC", MediaPlaybackController.shortCodecLabel("video/hevc", "hvc1.1.6.L150"))
+        assertEquals("AV1", MediaPlaybackController.shortCodecLabel("video/av01", "av01.0.12M.08"))
+        assertEquals("VP9", MediaPlaybackController.shortCodecLabel("video/x-vnd.on2.vp9", null))
+        assertEquals("H.264", MediaPlaybackController.shortCodecLabel("video/avc", "avc1.640033"))
+
+        val res4k = ResolutionOption.fromHeight(2160)
+        assertEquals(ResolutionOption.P2160, res4k)
+        assertTrue(res4k!!.label.contains("4K"))
+    }
+
+    @Test
+    fun audioLibraryExtractor_excludesLockedAndHiddenItemsAndParents() {
+        val now = System.currentTimeMillis()
+        val unlockedVideo1 = MediaLibraryEntity(
+            id = "v1", title = "Song 1", filePath = "/tmp/v1.mp4", thumbnailUrl = null,
+            mediaType = "VIDEO", containerExt = "mp4", resolutionLabel = "1080p",
+            durationSeconds = 180L, fileSizeBytes = 10_000L, videoCodec = "h264", audioCodec = "aac",
+            sourceUrl = "https://example.com/1", isLocked = false, isHidden = false, createdAtMs = now
+        )
+        val unlockedVideo2 = unlockedVideo1.copy(id = "v2", title = "Song 2", filePath = "/tmp/v2.mp4")
+        val lockedVideo = unlockedVideo1.copy(id = "v3", title = "Locked Song", filePath = "/tmp/v3.mp4", isLocked = true)
+        val hiddenVideo = unlockedVideo1.copy(id = "v4", title = "Hidden Song", filePath = "/tmp/v4.mp4", isLocked = true, isHidden = true)
+
+        val audioFromUnlocked1 = MediaLibraryEntity(
+            id = "aud_v1", title = "Song 1", filePath = "/tmp/aud_v1.m4a", thumbnailUrl = null,
+            mediaType = "AUDIO", containerExt = "m4a", resolutionLabel = "Extracted Audio",
+            durationSeconds = 180L, fileSizeBytes = 2_000L, videoCodec = null, audioCodec = "aac",
+            sourceUrl = "https://example.com/1", createdAtMs = now, sourceMediaId = "v1"
+        )
+        val audioFromLockedParent = audioFromUnlocked1.copy(
+            id = "aud_v3", title = "Locked Song", filePath = "/tmp/v3.mp4",
+            resolutionLabel = "Audio Only", sourceMediaId = "v3"
+        )
+        val standaloneLockedAudio = audioFromUnlocked1.copy(
+            id = "a_locked", title = "Locked MP3", filePath = "/tmp/a.mp3",
+            isLocked = true, sourceMediaId = null
+        )
+        val standaloneUnlockedAudio = audioFromUnlocked1.copy(
+            id = "a_free", title = "Free MP3", filePath = "/tmp/free.mp3",
+            containerExt = "mp3", sourceMediaId = null
+        )
+
+        val all = listOf(
+            unlockedVideo1, unlockedVideo2, lockedVideo, hiddenVideo,
+            audioFromUnlocked1, audioFromLockedParent, standaloneLockedAudio, standaloneUnlockedAudio
+        )
+
+        val audioLibrary = AudioLibraryExtractor.filterUnlockedAudioLibrary(all)
+        assertEquals(listOf("aud_v1", "a_free"), audioLibrary.map { it.id })
+
+        val extractable = AudioLibraryExtractor.filterExtractableUnlockedVideos(all)
+        assertEquals(listOf("v2"), extractable.map { it.id })
+
+        assertTrue(AudioLibraryExtractor.isLinkedAudioCopy(audioFromLockedParent, all))
+        assertFalse(AudioLibraryExtractor.isLinkedAudioCopy(audioFromUnlocked1, all))
+    }
+
+    @Test
+    fun roomDao_countsSharedPathsAndFindsExtractedAudioBySourceId() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MediaXDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dao = db.mediaXDao()
+        val now = System.currentTimeMillis()
+
+        val video = MediaLibraryEntity(
+            id = "vid1", title = "Track A", filePath = "/tmp/trackA.mkv", thumbnailUrl = null,
+            mediaType = "VIDEO", containerExt = "mkv", resolutionLabel = "4K (2160p)",
+            durationSeconds = 200L, fileSizeBytes = 50_000L, videoCodec = "vp9", audioCodec = "opus",
+            sourceUrl = "https://example.com/a", createdAtMs = now
+        )
+        val linkedAudio = MediaLibraryEntity(
+            id = "aud_vid1", title = "Track A", filePath = "/tmp/trackA.mkv", thumbnailUrl = null,
+            mediaType = "AUDIO", containerExt = "mkv", resolutionLabel = "Audio Only",
+            durationSeconds = 200L, fileSizeBytes = 50_000L, videoCodec = null, audioCodec = "opus",
+            sourceUrl = "https://example.com/a", createdAtMs = now, sourceMediaId = "vid1"
+        )
+        dao.upsertLibraryItem(video)
+        dao.upsertLibraryItem(linkedAudio)
+
+        assertEquals(2, dao.countItemsByFilePath("/tmp/trackA.mkv"))
+        assertEquals("aud_vid1", dao.findExtractedAudioBySourceId("vid1")?.id)
+
+        dao.deleteLibraryItem("aud_vid1")
+        assertEquals(1, dao.countItemsByFilePath("/tmp/trackA.mkv"))
+        assertEquals(null, dao.findExtractedAudioBySourceId("vid1"))
+        db.close()
+    }
+
+    @Test
+    fun mediaLibrary_audioLibraryTabDisplaysHeaderAndEmptyState() {
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_tab_library").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("tab_audio_library").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("tab_audio_library").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("audio_library_header_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("add_unlocked_videos_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("audio_library_list").performScrollToNode(hasTestTag("empty_audio_library_card"))
+        composeTestRule.onNodeWithTag("empty_audio_library_card").assertIsDisplayed()
     }
 }

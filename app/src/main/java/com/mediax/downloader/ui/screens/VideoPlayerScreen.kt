@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.util.Rational
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -28,27 +29,36 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -67,6 +77,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -94,8 +106,13 @@ fun VideoPlayerScreen(
     val positionMs by controller.positionMs.collectAsStateWithLifecycle()
     val durationMs by controller.durationMs.collectAsStateWithLifecycle()
     val speed by controller.playbackSpeed.collectAsStateWithLifecycle()
+    val videoTracks by controller.videoTracks.collectAsStateWithLifecycle()
     val audioTracks by controller.audioTracks.collectAsStateWithLifecycle()
     val subtitleTracks by controller.subtitleTracks.collectAsStateWithLifecycle()
+    val videoResolutionLabel by controller.videoResolutionLabel.collectAsStateWithLifecycle()
+    val videoCodecLabel by controller.videoCodecLabel.collectAsStateWithLifecycle()
+    val is4kVideo by controller.is4kVideo.collectAsStateWithLifecycle()
+    val playbackError by controller.playbackError.collectAsStateWithLifecycle()
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
@@ -104,6 +121,19 @@ fun VideoPlayerScreen(
     var showTracksDialog by remember { mutableStateOf(false) }
     var gestureHudText by remember { mutableStateOf<String?>(null) }
     var brightnessLevel by remember { mutableFloatStateOf(0.5f) }
+
+    val launchExternalVlc = {
+        val opened = MediaPlaybackController.openInExternalVlc(context, currentItem)
+        if (!opened) {
+            Toast.makeText(
+                context,
+                "Could not open this media in an external player.",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            controller.pause()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -116,9 +146,39 @@ fun VideoPlayerScreen(
     if (showTracksDialog) {
         AlertDialog(
             onDismissRequest = { showTracksDialog = false },
-            title = { Text("Audio & Subtitle Tracks") },
+            title = { Text("Quality, Audio & Subtitles") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Video Quality (Up to 4K)", style = MaterialTheme.typography.titleMedium)
+                    val activeInfo = listOfNotNull(videoResolutionLabel, videoCodecLabel).joinToString(" • ")
+                    if (activeInfo.isNotBlank()) {
+                        Text(
+                            text = "Playing: $activeInfo",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            controller.selectAutoVideoTrack()
+                            showTracksDialog = false
+                        }
+                    ) {
+                        Text("Auto (Up to 4K • 2160p)")
+                    }
+                    videoTracks.forEach { track ->
+                        TextButton(onClick = {
+                            controller.selectVideoTrack(track)
+                            showTracksDialog = false
+                        }) {
+                            Text(if (track.isSelected) "✓ ${track.label}" else track.label)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
                     Text("Audio Tracks", style = MaterialTheme.typography.titleMedium)
                     if (audioTracks.isEmpty()) {
                         Text("Default audio track", style = MaterialTheme.typography.bodyMedium)
@@ -168,11 +228,13 @@ fun VideoPlayerScreen(
                 PlayerView(ctx).apply {
                     useController = false
                     player = controller.player
+                    keepScreenOn = isPlaying
                 }
             },
             update = { view ->
                 view.player = controller.player
                 view.resizeMode = resizeMode
+                view.keepScreenOn = isPlaying
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -263,6 +325,68 @@ fun VideoPlayerScreen(
             }
         }
 
+        // Playback error / 4K codec fallback recovery card
+        playbackError?.let { errorMessage ->
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+                    .widthIn(max = 420.dp)
+                    .testTag("playback_error_card"),
+                shape = RoundedCornerShape(20.dp),
+                color = Color.Black.copy(alpha = 0.88f)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = "Playback error",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Text(
+                        text = "Playback Issue",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White
+                    )
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { controller.retryPlayback() },
+                            modifier = Modifier.testTag("retry_playback_button")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                        Button(
+                            onClick = launchExternalVlc,
+                            modifier = Modifier.testTag("error_open_vlc_button")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open in VLC")
+                        }
+                    }
+                }
+            }
+        }
+
         // VLC-inspired overlay controls
         AnimatedVisibility(
             visible = controlsVisible,
@@ -287,14 +411,37 @@ fun VideoPlayerScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
-                    Text(
-                        text = currentItem?.title ?: "MediaX Player",
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = currentItem?.title ?: "MediaX Player",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val badgeLabel = videoResolutionLabel ?: "Up to 4K"
+                        Surface(
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .testTag("video_quality_badge"),
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (is4kVideo) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                Color.White.copy(alpha = 0.18f)
+                            }
+                        ) {
+                            Text(
+                                text = listOfNotNull(badgeLabel, videoCodecLabel).joinToString(" • "),
+                                color = if (is4kVideo) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     if (!isLocked) {
                         Box {
                             IconButton(onClick = { showSpeedMenu = true }) {
@@ -313,7 +460,19 @@ fun VideoPlayerScreen(
                             }
                         }
                         IconButton(onClick = { showTracksDialog = true }) {
-                            Icon(Icons.Rounded.Subtitles, contentDescription = "Tracks & Subtitles", tint = Color.White)
+                            Icon(Icons.Rounded.Subtitles, contentDescription = "Quality, tracks & subtitles", tint = Color.White)
+                        }
+                        if (currentItem != null) {
+                            IconButton(
+                                onClick = launchExternalVlc,
+                                modifier = Modifier.testTag("open_in_vlc_button")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = "Open in VLC",
+                                    tint = Color.White
+                                )
+                            }
                         }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
                             IconButton(onClick = {
@@ -335,8 +494,8 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                // Center playback controls
-                if (!isLocked) {
+                // Center playback controls (hidden while error card is displayed)
+                if (!isLocked && playbackError == null) {
                     Row(
                         modifier = Modifier.align(Alignment.Center),
                         horizontalArrangement = Arrangement.spacedBy(24.dp),
@@ -367,8 +526,10 @@ fun VideoPlayerScreen(
                             )
                         }
                     }
+                }
 
-                    // Bottom scrubber & resize toggle
+                // Bottom scrubber & resize toggle
+                if (!isLocked) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

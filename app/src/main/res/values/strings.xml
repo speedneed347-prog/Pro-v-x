@@ -35,4 +35,5 @@
     <string name="lock_media_title">Locked Media</string>
     <string name="hidden_vault_title">Hidden Vault</string>
     <string name="lock_settings_desc">Lock Settings</string>
+    <string name="tab_audio_library">Audio</string>
 </resources>

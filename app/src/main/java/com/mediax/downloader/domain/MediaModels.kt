@@ -8,8 +8,8 @@ enum class ResolutionOption(val label: String, val targetHeight: Int?) {
     P540("540p", 540),
     P720("720p", 720),
     P1080("1080p", 1080),
-    P1440("1440p", 1440),
-    P2160("2160p", 2160),
+    P1440("2K (1440p)", 1440),
+    P2160("4K (2160p)", 2160),
     BEST_AVAILABLE("Best Available", null);
 
     companion object {

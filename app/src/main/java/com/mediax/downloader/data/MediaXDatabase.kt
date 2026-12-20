@@ -60,7 +60,8 @@ data class MediaLibraryEntity(
     val savedToGallery: Boolean = false,
     val isLocked: Boolean = false,
     val isHidden: Boolean = false,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val sourceMediaId: String? = null
 )
 
 @Entity(tableName = "processor_tasks")
@@ -83,7 +84,7 @@ data class ProcessorTaskEntity(
         MediaLibraryEntity::class,
         ProcessorTaskEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class MediaXDatabase : RoomDatabase() {
@@ -94,6 +95,12 @@ abstract class MediaXDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE media_library ADD COLUMN isLocked INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE media_library ADD COLUMN isHidden INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_library ADD COLUMN sourceMediaId TEXT DEFAULT NULL")
             }
         }
     }

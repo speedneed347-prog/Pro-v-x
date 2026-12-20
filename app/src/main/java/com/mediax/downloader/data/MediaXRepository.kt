@@ -302,6 +302,14 @@ class MediaXRepository(
     }
 
     suspend fun saveItemToGallery(item: MediaLibraryEntity): Result<String> {
+        if (item.mediaType == LibraryMediaType.AUDIO.name &&
+            item.sourceMediaId != null &&
+            dao.countItemsByFilePath(item.filePath) > 1
+        ) {
+            return Result.failure(
+                IllegalStateException("This entry shares the original video file. Save the original video from Library instead.")
+            )
+        }
         val res = storage.exportToGallery(item)
         if (res.isSuccess) {
             dao.markSavedToGallery(item.id)
@@ -312,13 +320,83 @@ class MediaXRepository(
     suspend fun saveAllToGallery(items: List<MediaLibraryEntity>): Int {
         var count = 0
         for (item in items) {
-            if (!item.savedToGallery && !item.isLocked && !item.isHidden) {
+            val isLinkedCopy = item.mediaType == LibraryMediaType.AUDIO.name &&
+                item.sourceMediaId != null &&
+                items.any { it.id != item.id && it.filePath == item.filePath }
+            if (!item.savedToGallery && !item.isLocked && !item.isHidden && !isLinkedCopy) {
                 val res = saveItemToGallery(item)
                 if (res.isSuccess) count++
             }
         }
         return count
     }
+
+    /**
+     * Extracts audio losslessly from an unlocked, non-hidden video into the Audio Library
+     * (leaving the original video untouched in Library). Falls back to a linked audio-only
+     * entry when the container/codec cannot be remuxed directly on-device.
+     */
+    suspend fun extractOrAddVideoToAudioLibrary(videoItem: MediaLibraryEntity): Result<MediaLibraryEntity> =
+        withContext(Dispatchers.IO) {
+            if (videoItem.mediaType != LibraryMediaType.VIDEO.name) {
+                return@withContext Result.failure(IllegalArgumentException("Only video items can be extracted to Audio Library."))
+            }
+            if (videoItem.isLocked || videoItem.isHidden) {
+                return@withContext Result.failure(
+                    IllegalStateException("Locked or hidden videos cannot be added to the Audio Library.")
+                )
+            }
+            val existing = dao.findExtractedAudioBySourceId(videoItem.id)
+            if (existing != null) {
+                return@withContext Result.success(existing)
+            }
+
+            val outcome = AudioLibraryExtractor.extractAudioFromVideo(storage, videoItem)
+            val now = System.currentTimeMillis()
+            val audioEntry = when (outcome) {
+                is AudioExtractionOutcome.Extracted -> MediaLibraryEntity(
+                    id = "aud_${videoItem.id}",
+                    title = videoItem.title,
+                    filePath = outcome.file.absolutePath,
+                    thumbnailUrl = videoItem.thumbnailUrl,
+                    mediaType = LibraryMediaType.AUDIO.name,
+                    containerExt = outcome.containerExt,
+                    resolutionLabel = "Extracted Audio",
+                    durationSeconds = videoItem.durationSeconds,
+                    fileSizeBytes = outcome.fileSizeBytes,
+                    videoCodec = null,
+                    audioCodec = outcome.audioCodec ?: videoItem.audioCodec,
+                    sourceUrl = videoItem.sourceUrl,
+                    savedToGallery = false,
+                    isLocked = false,
+                    isHidden = false,
+                    createdAtMs = now,
+                    sourceMediaId = videoItem.id
+                )
+
+                is AudioExtractionOutcome.LinkedAudioFallback -> MediaLibraryEntity(
+                    id = "aud_${videoItem.id}",
+                    title = videoItem.title,
+                    filePath = videoItem.filePath,
+                    thumbnailUrl = videoItem.thumbnailUrl,
+                    mediaType = LibraryMediaType.AUDIO.name,
+                    containerExt = videoItem.containerExt,
+                    resolutionLabel = "Audio Only",
+                    durationSeconds = videoItem.durationSeconds,
+                    fileSizeBytes = videoItem.fileSizeBytes,
+                    videoCodec = null,
+                    audioCodec = videoItem.audioCodec ?: "audio",
+                    sourceUrl = videoItem.sourceUrl,
+                    savedToGallery = false,
+                    isLocked = false,
+                    isHidden = false,
+                    createdAtMs = now,
+                    sourceMediaId = videoItem.id
+                )
+            }
+            dao.upsertLibraryItem(audioEntry)
+            Result.success(audioEntry)
+        }
 
     suspend fun setMediaLocked(id: String, locked: Boolean) = withContext(Dispatchers.IO) {
         dao.updateMediaLockState(id, locked)
@@ -333,7 +411,10 @@ class MediaXRepository(
     }
 
     suspend fun deleteLibraryItem(item: MediaLibraryEntity) = withContext(Dispatchers.IO) {
-        storage.deletePrivateFile(item.filePath)
+        val referenceCount = dao.countItemsByFilePath(item.filePath)
+        if (referenceCount <= 1) {
+            storage.deletePrivateFile(item.filePath)
+        }
         dao.deleteLibraryItem(item.id)
     }
 

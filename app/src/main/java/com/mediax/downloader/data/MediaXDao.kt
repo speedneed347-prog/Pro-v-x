@@ -48,6 +48,12 @@ interface MediaXDao {
     @Query("UPDATE media_library SET isLocked = 0, isHidden = 0")
     suspend fun unlockAndUnhideAllMedia()
 
+    @Query("SELECT COUNT(*) FROM media_library WHERE filePath = :filePath")
+    suspend fun countItemsByFilePath(filePath: String): Int
+
+    @Query("SELECT * FROM media_library WHERE sourceMediaId = :sourceId AND mediaType = 'AUDIO' LIMIT 1")
+    suspend fun findExtractedAudioBySourceId(sourceId: String): MediaLibraryEntity?
+
     @Query("DELETE FROM media_library WHERE id = :id")
     suspend fun deleteLibraryItem(id: String)
 

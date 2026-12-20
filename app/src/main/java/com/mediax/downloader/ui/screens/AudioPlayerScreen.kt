@@ -196,7 +196,17 @@ fun AudioPlayerScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = currentItem?.let { "${it.containerExt.uppercase()} • ${it.audioCodec ?: "audio"}" } ?: "",
+                    text = currentItem?.let {
+                        buildString {
+                            if (it.resolutionLabel == "Audio Only" || it.resolutionLabel == "Extracted Audio") {
+                                append(it.resolutionLabel.uppercase())
+                                append(" • ")
+                            }
+                            append(it.containerExt.uppercase())
+                            append(" • ")
+                            append(it.audioCodec ?: "audio")
+                        }
+                    } ?: "",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mediax.downloader.MediaXApplication
+import com.mediax.downloader.data.AudioLibraryExtractor
 import com.mediax.downloader.data.DownloadTaskEntity
 import com.mediax.downloader.data.LibraryMediaType
 import com.mediax.downloader.data.MediaLibraryEntity
@@ -104,6 +105,9 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isMaintenanceRunning = MutableStateFlow(false)
     val isMaintenanceRunning: StateFlow<Boolean> = _isMaintenanceRunning.asStateFlow()
+
+    private val _isExtractingAudio = MutableStateFlow(false)
+    val isExtractingAudio: StateFlow<Boolean> = _isExtractingAudio.asStateFlow()
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
@@ -387,17 +391,87 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
 
     fun playMediaItem(item: MediaLibraryEntity, onOpenVideo: () -> Unit, onOpenAudio: () -> Unit) {
         if (item.mediaType == LibraryMediaType.AUDIO.name) {
-            val playableAudio = mediaLibrary.value.filter {
-                it.mediaType == LibraryMediaType.AUDIO.name &&
-                    (!it.isHidden || _isHiddenUnlocked.value) &&
-                    (!it.isLocked || _isPrimaryUnlocked.value || it.id == item.id)
-            }
-            val idx = playableAudio.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-            playbackController.playQueue(playableAudio.ifEmpty { listOf(item) }, idx)
+            val unlockedAudio = AudioLibraryExtractor.filterUnlockedAudioLibrary(mediaLibrary.value)
+            val queue = if (unlockedAudio.any { it.id == item.id }) unlockedAudio else listOf(item)
+            val idx = queue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+            playbackController.playQueue(queue, idx, audioOnly = true)
             onOpenAudio()
         } else {
-            playbackController.playSingleItem(item)
+            playbackController.playSingleItem(item, audioOnly = false)
             onOpenVideo()
+        }
+    }
+
+    fun playAudioLibraryQueue(
+        audioItems: List<MediaLibraryEntity>,
+        startItem: MediaLibraryEntity? = null,
+        onOpenAudio: () -> Unit
+    ) {
+        val unlockedQueue = AudioLibraryExtractor.filterUnlockedAudioLibrary(audioItems)
+        if (unlockedQueue.isEmpty()) {
+            _snackbarEvents.tryEmit("No unlocked audio tracks available.")
+            return
+        }
+        val idx = startItem?.let { target -> unlockedQueue.indexOfFirst { it.id == target.id } }
+            ?.coerceAtLeast(0) ?: 0
+        playbackController.playQueue(unlockedQueue, idx, audioOnly = true)
+        onOpenAudio()
+    }
+
+    fun extractVideoToAudioLibrary(video: MediaLibraryEntity) {
+        if (video.isLocked || video.isHidden) {
+            _snackbarEvents.tryEmit("Locked or hidden videos cannot be added to Audio Library.")
+            return
+        }
+        viewModelScope.launch {
+            _isExtractingAudio.value = true
+            val res = repository.extractOrAddVideoToAudioLibrary(video)
+            _isExtractingAudio.value = false
+            res.onSuccess { entry ->
+                val modeMsg = if (entry.resolutionLabel == "Extracted Audio") {
+                    "Extracted audio (${entry.containerExt.uppercase()}) for '${entry.title}'"
+                } else {
+                    "Added '${entry.title}' to Audio Library (Audio Only)"
+                }
+                _snackbarEvents.tryEmit(modeMsg)
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.message ?: "Failed to add audio to library.")
+            }
+        }
+    }
+
+    fun extractUnlockedVideosToAudioLibrary(selectedIds: Set<String>? = null) {
+        val candidates = AudioLibraryExtractor.filterExtractableUnlockedVideos(mediaLibrary.value)
+            .filter { selectedIds == null || it.id in selectedIds }
+        if (candidates.isEmpty()) {
+            _snackbarEvents.tryEmit("No new unlocked videos available for Audio Library.")
+            return
+        }
+        viewModelScope.launch {
+            _isExtractingAudio.value = true
+            var extractedCount = 0
+            var linkedCount = 0
+            for (video in candidates) {
+                val res = repository.extractOrAddVideoToAudioLibrary(video)
+                res.onSuccess { entry ->
+                    if (entry.resolutionLabel == "Extracted Audio") extractedCount++
+                    else linkedCount++
+                }
+            }
+            _isExtractingAudio.value = false
+            val total = extractedCount + linkedCount
+            _snackbarEvents.tryEmit(
+                when {
+                    extractedCount > 0 && linkedCount > 0 ->
+                        "Added $total songs to Audio Library ($extractedCount extracted, $linkedCount audio-only)."
+                    extractedCount > 0 ->
+                        "Extracted $extractedCount song(s) to Audio Library."
+                    linkedCount > 0 ->
+                        "Added $linkedCount song(s) to Audio Library (Audio Only)."
+                    else ->
+                        "Could not add selected videos to Audio Library."
+                }
+            )
         }
     }
 

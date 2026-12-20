@@ -19,7 +19,7 @@ class AppContainer(context: Context) {
         context.applicationContext,
         MediaXDatabase::class.java,
         "mediax_database.db"
-    ).addMigrations(MediaXDatabase.MIGRATION_1_2)
+    ).addMigrations(MediaXDatabase.MIGRATION_1_2, MediaXDatabase.MIGRATION_2_3)
         .build()
 
     val termuxManager = TermuxConnectionManager(context.applicationContext)

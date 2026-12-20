@@ -13,12 +13,17 @@
     <queries>
         <package android:name="com.termux" />
         <package android:name="com.brave.browser" />
+        <package android:name="org.videolan.vlc" />
         <intent>
             <action android:name="com.termux.RUN_COMMAND" />
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="video/*" />
         </intent>
     </queries>
 
@@ -70,6 +75,16 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.media.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/media_player_paths" />
+        </provider>
 
     </application>
 

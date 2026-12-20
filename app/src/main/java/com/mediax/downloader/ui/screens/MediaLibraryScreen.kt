@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
@@ -79,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.mediax.downloader.data.AudioLibraryExtractor
 import com.mediax.downloader.data.DownloadTaskEntity
 import com.mediax.downloader.data.DownloadTaskStatus
 import com.mediax.downloader.data.LibraryMediaType
@@ -123,6 +125,7 @@ fun MediaLibraryScreen(
     val libraryItems by viewModel.mediaLibrary.collectAsStateWithLifecycle()
     val historyItems by viewModel.downloadHistory.collectAsStateWithLifecycle()
     val lockState by viewModel.mediaLockState.collectAsStateWithLifecycle()
+    val isExtractingAudio by viewModel.isExtractingAudio.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
@@ -143,6 +146,18 @@ fun MediaLibraryScreen(
     val lockedVisibleItems = remember(libraryItems) { libraryItems.filter { it.isLocked && !it.isHidden } }
     val hiddenVaultItems = remember(libraryItems) { libraryItems.filter { it.isHidden } }
     val lockedTabCount = lockedVisibleItems.size + hiddenVaultItems.size
+    val unlockedAudioLibraryItems = remember(libraryItems) {
+        AudioLibraryExtractor.filterUnlockedAudioLibrary(libraryItems)
+    }
+    val extractableUnlockedVideos = remember(libraryItems) {
+        AudioLibraryExtractor.filterExtractableUnlockedVideos(libraryItems)
+    }
+    val existingAudioSourceIds = remember(libraryItems) {
+        AudioLibraryExtractor.existingAudioSourceIds(libraryItems)
+    }
+    val skippedLockedVideoCount = remember(libraryItems) {
+        libraryItems.count { it.mediaType == LibraryMediaType.VIDEO.name && (it.isLocked || it.isHidden) }
+    }
 
     val filteredLibrary = remember(visibleLibraryItems, filter, searchQuery) {
         visibleLibraryItems.filter { item ->
@@ -204,11 +219,18 @@ fun MediaLibraryScreen(
 
     // Delete Confirmation Dialog
     pendingDeleteItem?.let { item ->
+        val isExtractedAudioCopy = item.mediaType == LibraryMediaType.AUDIO.name && !item.sourceMediaId.isNullOrBlank()
         AlertDialog(
             onDismissRequest = { pendingDeleteItem = null },
-            title = { Text("Delete Media File?") },
+            title = { Text(if (isExtractedAudioCopy) "Remove from Audio Library?" else "Delete Media File?") },
             text = {
-                Text("This permanently deletes '${item.title}' from MediaX private storage. Saved Gallery copies are untouched.")
+                Text(
+                    if (isExtractedAudioCopy) {
+                        "This removes '${item.title}' from the Audio Library only. Your original video remains untouched in Library."
+                    } else {
+                        "This permanently deletes '${item.title}' from MediaX private storage. Saved Gallery copies are untouched."
+                    }
+                )
             },
             confirmButton = {
                 Button(
@@ -327,7 +349,7 @@ fun MediaLibraryScreen(
                         viewModel.setMediaLocked(completed.item, false)
                     }
                     PendingVerificationAction.OpenLockedTab -> {
-                        selectedTab = 1
+                        selectedTab = 2
                     }
                     PendingVerificationAction.OpenHiddenVault -> Unit
                     PendingVerificationAction.DisablePrimaryLock -> {
@@ -438,24 +460,36 @@ fun MediaLibraryScreen(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("Library (${visibleLibraryItems.size})") },
+                    text = { Text("Library (${visibleLibraryItems.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("tab_library")
                 )
                 Tab(
                     selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = {
+                        Text(
+                            "${stringResource(R.string.tab_audio_library)} (${unlockedAudioLibraryItems.size})",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    modifier = Modifier.testTag("tab_audio_library")
+                )
+                Tab(
+                    selected = selectedTab == 2,
                     onClick = {
-                        selectedTab = 1
+                        selectedTab = 2
                         if (lockState.isPrimaryEnabled && !lockState.isPrimaryUnlocked) {
                             pendingVerify = PendingVerificationAction.OpenLockedTab
                         }
                     },
-                    text = { Text("Locked ($lockedTabCount)") },
+                    text = { Text("Locked ($lockedTabCount)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("tab_locked_media")
                 )
                 Tab(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    text = { Text("History (${historyItems.size})") },
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    text = { Text("History (${historyItems.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("tab_history")
                 )
             }
@@ -498,9 +532,15 @@ fun MediaLibraryScreen(
                         } else {
                             items(filteredLibrary, key = { it.id }) { item ->
                                 val showMasked = item.isLocked && lockState.isPrimaryEnabled && !lockState.isPrimaryUnlocked
+                                val canExtractAudio = item.mediaType == LibraryMediaType.VIDEO.name &&
+                                    !item.isLocked && !item.isHidden
+                                val alreadyInAudioLibrary = item.id in existingAudioSourceIds
                                 LibraryItemCard(
                                     item = item,
                                     isMasked = showMasked,
+                                    canExtractToAudio = canExtractAudio,
+                                    isAlreadyInAudioLibrary = alreadyInAudioLibrary,
+                                    onExtractToAudio = { viewModel.extractVideoToAudioLibrary(item) },
                                     onPlay = { requestPlayItem(item) },
                                     onToggleLock = { requestToggleLock(item) },
                                     onToggleHide = { requestToggleHide(item) },
@@ -513,6 +553,37 @@ fun MediaLibraryScreen(
                 }
 
                 1 -> {
+                    AudioLibraryTabContent(
+                        allLibraryItems = libraryItems,
+                        unlockedAudioItems = unlockedAudioLibraryItems,
+                        extractableVideos = extractableUnlockedVideos,
+                        skippedLockedVideoCount = skippedLockedVideoCount,
+                        isExtracting = isExtractingAudio,
+                        onPlayAll = {
+                            viewModel.playAudioLibraryQueue(
+                                audioItems = unlockedAudioLibraryItems,
+                                onOpenAudio = onOpenAudioPlayer
+                            )
+                        },
+                        onPlayItem = { audioItem ->
+                            viewModel.playAudioLibraryQueue(
+                                audioItems = unlockedAudioLibraryItems,
+                                startItem = audioItem,
+                                onOpenAudio = onOpenAudioPlayer
+                            )
+                        },
+                        onExtractSelectedVideos = { ids ->
+                            viewModel.extractUnlockedVideosToAudioLibrary(ids)
+                        },
+                        onExtractAllUnlocked = {
+                            viewModel.extractUnlockedVideosToAudioLibrary(null)
+                        },
+                        onSaveToGallery = viewModel::saveToGallery,
+                        onRemoveAudio = { pendingDeleteItem = it }
+                    )
+                }
+
+                2 -> {
                     LockedVaultTabContent(
                         lockState = lockState,
                         lockedItems = lockedVisibleItems,
@@ -948,6 +1019,9 @@ private fun LibraryItemCard(
     item: MediaLibraryEntity,
     isMasked: Boolean,
     isInHiddenVault: Boolean = false,
+    canExtractToAudio: Boolean = false,
+    isAlreadyInAudioLibrary: Boolean = false,
+    onExtractToAudio: (() -> Unit)? = null,
     onPlay: () -> Unit,
     onToggleLock: () -> Unit,
     onToggleHide: () -> Unit,
@@ -1098,6 +1172,20 @@ private fun LibraryItemCard(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (canExtractToAudio && onExtractToAudio != null) {
+                        IconButton(
+                            onClick = onExtractToAudio,
+                            enabled = !isAlreadyInAudioLibrary,
+                            modifier = Modifier.testTag("extract_audio_button_${item.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (isAlreadyInAudioLibrary) Icons.Rounded.Audiotrack else Icons.Rounded.LibraryMusic,
+                                contentDescription = if (isAlreadyInAudioLibrary) "Already in Audio Library" else "Extract to Audio Library",
+                                tint = if (isAlreadyInAudioLibrary) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     // Lock / Unlock button
                     IconButton(
                         onClick = onToggleLock,
@@ -1122,7 +1210,7 @@ private fun LibraryItemCard(
                         )
                     }
 
-                    // Overflow Menu: Save to Gallery & Delete
+                    // Overflow Menu: Extract Audio, Save to Gallery & Delete
                     Box {
                         IconButton(
                             onClick = { menuExpanded = true },
@@ -1137,6 +1225,28 @@ private fun LibraryItemCard(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false }
                         ) {
+                            if (canExtractToAudio && onExtractToAudio != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (isAlreadyInAudioLibrary) "In Audio Library"
+                                            else "Extract to Audio Library"
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (isAlreadyInAudioLibrary) Icons.Rounded.CheckCircle else Icons.Rounded.LibraryMusic,
+                                            contentDescription = null,
+                                            tint = if (isAlreadyInAudioLibrary) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    enabled = !isAlreadyInAudioLibrary,
+                                    onClick = {
+                                        menuExpanded = false
+                                        onExtractToAudio()
+                                    }
+                                )
+                            }
                             if (item.savedToGallery) {
                                 DropdownMenuItem(
                                     text = { Text("Saved in Gallery") },
