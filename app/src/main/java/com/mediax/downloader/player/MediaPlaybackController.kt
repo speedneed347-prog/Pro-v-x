@@ -67,6 +67,7 @@ class MediaPlaybackController(private val context: Context) {
                     .build(),
                 true
             )
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .setHandleAudioBecomingNoisy(true)
             .build()
             .also { attachListener(it) }
@@ -125,6 +126,9 @@ class MediaPlaybackController(private val context: Context) {
 
     private val _playbackError = MutableStateFlow<String?>(null)
     val playbackError: StateFlow<String?> = _playbackError.asStateFlow()
+
+    private val _isAudioOnlySession = MutableStateFlow(false)
+    val isAudioOnlySession: StateFlow<Boolean> = _isAudioOnlySession.asStateFlow()
 
     private var tickerJob: Job? = null
 
@@ -285,6 +289,7 @@ class MediaPlaybackController(private val context: Context) {
         _queue.value = items
         _currentIndex.value = safeIndex
         _currentItem.value = items[safeIndex]
+        _isAudioOnlySession.value = audioOnly || items[safeIndex].mediaType == LibraryMediaType.AUDIO.name
         _playbackError.value = null
         resetVideoInfo()
 
@@ -300,32 +305,27 @@ class MediaPlaybackController(private val context: Context) {
             }
             .build()
 
-        val mediaItems = items.map { entry ->
-            MediaItem.Builder()
-                .setMediaId(entry.id)
-                .setUri(Uri.fromFile(File(entry.filePath)))
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(entry.title)
-                        .setSubtitle("${entry.resolutionLabel} • ${entry.containerExt.uppercase()}")
-                        .setArtworkUri(entry.thumbnailUrl?.let { Uri.parse(it) })
-                        .build()
-                )
-                .build()
-        }
+        val mediaItems = items.map { buildMediaItem(it) }
         player.setMediaItems(mediaItems, safeIndex, 0L)
         player.prepare()
         player.play()
+        PlaybackService.ensureStartedForPlayback(context)
     }
 
     fun retryPlayback() {
         _playbackError.value = null
         player.prepare()
         player.play()
+        PlaybackService.ensureStartedForPlayback(context)
     }
 
     fun togglePlayPause() {
-        if (player.isPlaying) player.pause() else player.play()
+        if (player.isPlaying) {
+            player.pause()
+        } else {
+            player.play()
+            PlaybackService.ensureStartedForPlayback(context)
+        }
     }
 
     fun pause() {
@@ -457,6 +457,24 @@ class MediaPlaybackController(private val context: Context) {
         const val MAX_4K_HEIGHT = 2160
         const val MAX_4K_FPS = 60
         const val VLC_PACKAGE = "org.videolan.vlc"
+
+        fun buildMediaItem(entry: MediaLibraryEntity): MediaItem {
+            val subtitleText = "${entry.resolutionLabel} • ${entry.containerExt.uppercase()}"
+            return MediaItem.Builder()
+                .setMediaId(entry.id)
+                .setUri(Uri.fromFile(File(entry.filePath)))
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(entry.title)
+                        .setDisplayTitle(entry.title)
+                        .setArtist(subtitleText)
+                        .setSubtitle(subtitleText)
+                        .setIsPlayable(true)
+                        .setArtworkUri(entry.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+                        .build()
+                )
+                .build()
+        }
 
         fun build4kRenderersFactory(context: Context): DefaultRenderersFactory {
             return DefaultRenderersFactory(context)

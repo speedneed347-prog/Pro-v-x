@@ -440,4 +440,39 @@ class MediaXRobolectricTest {
         composeTestRule.onNodeWithTag("audio_library_list").performScrollToNode(hasTestTag("empty_audio_library_card"))
         composeTestRule.onNodeWithTag("empty_audio_library_card").assertIsDisplayed()
     }
+
+    @Test
+    fun mainLibrary_excludesExtractedAudioCopies_andMediaItemPopulatesLockScreenMetadata() {
+        val now = System.currentTimeMillis()
+        val video = MediaLibraryEntity(
+            id = "v1", title = "Tumko Intezar", filePath = "/tmp/song.mp4",
+            thumbnailUrl = "https://example.com/thumb.jpg", mediaType = "VIDEO",
+            containerExt = "mp4", resolutionLabel = "4K (2160p)", durationSeconds = 240L,
+            fileSizeBytes = 20_000L, videoCodec = "hevc", audioCodec = "aac",
+            sourceUrl = "https://example.com/song", createdAtMs = now
+        )
+        val extractedAudio = video.copy(
+            id = "aud_v1", filePath = "/tmp/aud_v1.m4a", mediaType = "AUDIO",
+            containerExt = "m4a", resolutionLabel = "Extracted Audio",
+            videoCodec = null, sourceMediaId = "v1"
+        )
+        val hiddenVideo = video.copy(id = "v_hidden", isLocked = true, isHidden = true)
+        val standaloneAudio = video.copy(
+            id = "a_solo", filePath = "/tmp/solo.mp3", mediaType = "AUDIO",
+            containerExt = "mp3", resolutionLabel = "Audio", videoCodec = null, sourceMediaId = null
+        )
+
+        val mainLibrary = AudioLibraryExtractor.filterMainLibraryItems(
+            listOf(video, extractedAudio, hiddenVideo, standaloneAudio)
+        )
+        assertEquals(listOf("v1", "a_solo"), mainLibrary.map { it.id })
+
+        val mediaItem = MediaPlaybackController.buildMediaItem(extractedAudio)
+        assertEquals("Tumko Intezar", mediaItem.mediaMetadata.title.toString())
+        assertEquals("Tumko Intezar", mediaItem.mediaMetadata.displayTitle.toString())
+        assertEquals("Extracted Audio • M4A", mediaItem.mediaMetadata.artist.toString())
+        assertEquals("Extracted Audio • M4A", mediaItem.mediaMetadata.subtitle.toString())
+        assertEquals("https://example.com/thumb.jpg", mediaItem.mediaMetadata.artworkUri.toString())
+        assertEquals(true, mediaItem.mediaMetadata.isPlayable)
+    }
 }

@@ -49,6 +49,8 @@ import com.mediax.downloader.ui.screens.EngineManagerScreen
 import com.mediax.downloader.ui.screens.HomeScreen
 import com.mediax.downloader.ui.screens.MediaLibraryScreen
 import com.mediax.downloader.ui.screens.VideoPlayerScreen
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 
 object MediaXRoutes {
@@ -78,6 +80,7 @@ private val topTabs = listOf(
 @Composable
 fun MediaXAppShell(
     viewModel: MediaXViewModel,
+    openPlayerTrigger: StateFlow<Int> = remember { MutableStateFlow(0) },
     onRequestRunCommandPermission: () -> Unit
 ) {
     val navController = rememberNavController()
@@ -92,7 +95,22 @@ fun MediaXAppShell(
     }
 
     val currentPlayingItem by viewModel.playbackController.currentItem.collectAsStateWithLifecycle()
+    val isAudioOnlySession by viewModel.playbackController.isAudioOnlySession.collectAsStateWithLifecycle()
+    val openPlayerCount by openPlayerTrigger.collectAsStateWithLifecycle()
     val isFullScreenPlayer = currentRoute == MediaXRoutes.VIDEO_PLAYER || currentRoute == MediaXRoutes.AUDIO_PLAYER
+
+    LaunchedEffect(openPlayerCount) {
+        if (openPlayerCount > 0 && currentPlayingItem != null && !isFullScreenPlayer) {
+            val targetRoute = if (isAudioOnlySession || currentPlayingItem?.mediaType == LibraryMediaType.AUDIO.name) {
+                MediaXRoutes.AUDIO_PLAYER
+            } else {
+                MediaXRoutes.VIDEO_PLAYER
+            }
+            navController.navigate(targetRoute) {
+                launchSingleTop = true
+            }
+        }
+    }
 
     fun navigateTab(route: String) {
         navController.navigate(route) {
@@ -113,7 +131,9 @@ fun MediaXAppShell(
             bottomBar = {
                 if (!isFullScreenPlayer) {
                     Column {
-                        if (currentPlayingItem?.mediaType == LibraryMediaType.AUDIO.name) {
+                        if (currentPlayingItem != null &&
+                            (isAudioOnlySession || currentPlayingItem?.mediaType == LibraryMediaType.AUDIO.name)
+                        ) {
                             MiniAudioPlayerBar(
                                 controller = viewModel.playbackController,
                                 onOpenFullPlayer = { navController.navigate(MediaXRoutes.AUDIO_PLAYER) }

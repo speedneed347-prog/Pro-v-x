@@ -26,6 +26,17 @@ object AudioLibraryExtractor {
     private const val DEFAULT_BUFFER_BYTES = 1024 * 1024
 
     /**
+     * Returns only visible items for the main Library tab, excluding extracted/linked audio copies
+     * that belong strictly inside the dedicated Audio Library tab.
+     */
+    fun filterMainLibraryItems(allItems: List<MediaLibraryEntity>): List<MediaLibraryEntity> {
+        return allItems.filter { item ->
+            !item.isHidden &&
+                !(item.mediaType == LibraryMediaType.AUDIO.name && !item.sourceMediaId.isNullOrBlank())
+        }
+    }
+
+    /**
      * Returns only unlocked, visible AUDIO entries whose parent video (if extracted/linked)
      * is also unlocked and visible. Locked/hidden media are strictly excluded.
      */

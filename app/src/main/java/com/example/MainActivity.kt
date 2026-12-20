@@ -17,14 +17,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.example.ui.theme.MediaXTheme
+import com.mediax.downloader.player.PlaybackService
 import com.mediax.downloader.termux.TermuxConstants
 import com.mediax.downloader.ui.MediaXAppShell
 import com.mediax.downloader.ui.MediaXViewModel
 import com.mediax.downloader.ytdlp.UrlValidator
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MediaXViewModel by viewModels()
+    private val _openPlayerTrigger = MutableStateFlow(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,6 +63,7 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     MediaXAppShell(
                         viewModel = viewModel,
+                        openPlayerTrigger = _openPlayerTrigger.asStateFlow(),
                         onRequestRunCommandPermission = {
                             permissionLauncher.launch(arrayOf(TermuxConstants.PERMISSION_RUN_COMMAND))
                         }
@@ -74,6 +79,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(PlaybackService.EXTRA_OPEN_PLAYER, false) == true) {
+            intent.removeExtra(PlaybackService.EXTRA_OPEN_PLAYER)
+            _openPlayerTrigger.value += 1
+        }
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!sharedText.isNullOrBlank()) {

@@ -142,7 +142,9 @@ fun MediaLibraryScreen(
         }
     }
 
-    val visibleLibraryItems = remember(libraryItems) { libraryItems.filter { !it.isHidden } }
+    val visibleLibraryItems = remember(libraryItems) {
+        AudioLibraryExtractor.filterMainLibraryItems(libraryItems)
+    }
     val lockedVisibleItems = remember(libraryItems) { libraryItems.filter { it.isLocked && !it.isHidden } }
     val hiddenVaultItems = remember(libraryItems) { libraryItems.filter { it.isHidden } }
     val lockedTabCount = lockedVisibleItems.size + hiddenVaultItems.size
