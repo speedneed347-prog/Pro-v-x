@@ -14,11 +14,13 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.MainActivity
 import com.mediax.downloader.data.DownloadTaskEntity
 import com.mediax.downloader.data.DownloadTaskStatus
+import com.mediax.downloader.data.MediaLibraryEntity
 import com.mediax.downloader.data.MediaXDatabase
 import com.mediax.downloader.data.PrivateMediaStorage
 import com.mediax.downloader.data.ProcessorTaskEntity
 import com.mediax.downloader.domain.ProcessorCategory
 import com.mediax.downloader.domain.ProcessorStatus
+import com.mediax.downloader.domain.SecurityHashHelper
 import com.mediax.downloader.termux.TermuxConnectionManager
 import com.mediax.downloader.termux.TermuxConstants
 import kotlinx.coroutines.flow.first
@@ -152,5 +154,91 @@ class MediaXRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("media_library_list").performScrollToNode(hasTestTag("empty_library_card"))
         composeTestRule.onNodeWithTag("empty_library_card").assertIsDisplayed()
+    }
+
+    @Test
+    fun securityHashHelper_validatesAndVerifiesPinAndPattern() {
+        assertTrue(SecurityHashHelper.isValidPin("1234"))
+        assertTrue(SecurityHashHelper.isValidPin("987654"))
+        assertFalse(SecurityHashHelper.isValidPin("123"))
+        assertFalse(SecurityHashHelper.isValidPin("1234567"))
+        assertFalse(SecurityHashHelper.isValidPin("12a4"))
+
+        assertTrue(SecurityHashHelper.isValidPattern(listOf(0, 1, 2, 5)))
+        assertFalse(SecurityHashHelper.isValidPattern(listOf(0, 1, 2)))
+        assertFalse(SecurityHashHelper.isValidPattern(listOf(0, 1, 1, 2)))
+        assertFalse(SecurityHashHelper.isValidPattern(listOf(0, 1, 2, 9)))
+
+        val salt = SecurityHashHelper.generateSaltBase64()
+        val pinHash = SecurityHashHelper.hashSecret("4826", salt)
+        assertTrue(SecurityHashHelper.verifySecret("4826", salt, pinHash))
+        assertFalse(SecurityHashHelper.verifySecret("4827", salt, pinHash))
+
+        val patternEncoded = SecurityHashHelper.encodePattern(listOf(0, 3, 6, 7, 8))
+        val patternSalt = SecurityHashHelper.generateSaltBase64()
+        val patternHash = SecurityHashHelper.hashSecret(patternEncoded, patternSalt)
+        assertTrue(SecurityHashHelper.verifySecret(patternEncoded, patternSalt, patternHash))
+        assertFalse(SecurityHashHelper.verifySecret(SecurityHashHelper.encodePattern(listOf(0, 3, 6, 7)), patternSalt, patternHash))
+    }
+
+    @Test
+    fun roomDao_lockHideAndUnlockAllUpdateMediaFlagsSafely() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MediaXDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dao = db.mediaXDao()
+
+        val now = System.currentTimeMillis()
+        dao.upsertLibraryItem(
+            MediaLibraryEntity(
+                id = "m1",
+                title = "Secret Clip",
+                filePath = "/tmp/m1.mp4",
+                thumbnailUrl = null,
+                mediaType = "VIDEO",
+                containerExt = "mp4",
+                resolutionLabel = "1080p",
+                durationSeconds = 90L,
+                fileSizeBytes = 1024L,
+                videoCodec = "h264",
+                audioCodec = "aac",
+                sourceUrl = "https://example.com/v1",
+                createdAtMs = now
+            )
+        )
+
+        dao.updateMediaLockState("m1", true)
+        var item = dao.getLibraryItem("m1")!!
+        assertTrue(item.isLocked)
+        assertFalse(item.isHidden)
+
+        // Reset lock then hide; hiding must force isLocked = true for double-layer security
+        dao.updateMediaLockState("m1", false)
+        dao.updateMediaHiddenState("m1", true)
+        item = dao.getLibraryItem("m1")!!
+        assertTrue(item.isLocked)
+        assertTrue(item.isHidden)
+
+        dao.unlockAndUnhideAllMedia()
+        item = dao.getLibraryItem("m1")!!
+        assertFalse(item.isLocked)
+        assertFalse(item.isHidden)
+        db.close()
+    }
+
+    @Test
+    fun mediaLibrary_showsLockSettingsAndDoubleLayerSetupButtons() {
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_tab_library").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("library_lock_settings_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("tab_locked_media").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("tab_locked_media").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("setup_primary_pin_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("setup_primary_pattern_button").assertIsDisplayed()
     }
 }

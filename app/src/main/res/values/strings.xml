@@ -31,4 +31,7 @@
     <string name="banner_tag_html">HTML</string>
     <string name="banner_tag_photo">Photo</string>
     <string name="banner_logo_desc">Media Downloader Logo</string>
+    <string name="lock_media_title">Locked Media</string>
+    <string name="hidden_vault_title">Hidden Vault</string>
+    <string name="lock_settings_desc">Lock Settings</string>
 </resources>

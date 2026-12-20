@@ -12,6 +12,9 @@ import com.mediax.downloader.domain.DiscoveredMediaItem
 import com.mediax.downloader.domain.EngineProbeTarget
 import com.mediax.downloader.domain.EngineToolStatus
 import com.mediax.downloader.domain.ExtractionResult
+import com.mediax.downloader.domain.LockLayer
+import com.mediax.downloader.domain.LockType
+import com.mediax.downloader.domain.MediaLockState
 import com.mediax.downloader.domain.MediaXError
 import com.mediax.downloader.domain.OutputContainer
 import com.mediax.downloader.domain.ProcessorTask
@@ -26,6 +29,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -107,6 +111,28 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
 
     val mediaLibrary: StateFlow<List<MediaLibraryEntity>> = repository.mediaLibrary
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _isPrimaryUnlocked = MutableStateFlow(false)
+    private val _isHiddenUnlocked = MutableStateFlow(false)
+    private val _failedLockAttempts = MutableStateFlow(0)
+    private val _lockoutUntilMs = MutableStateFlow(0L)
+
+    val mediaLockState: StateFlow<MediaLockState> = combine(
+        container.preferences.lockMetadata,
+        _isPrimaryUnlocked,
+        _isHiddenUnlocked,
+        _failedLockAttempts,
+        _lockoutUntilMs
+    ) { meta, primaryUnlocked, hiddenUnlocked, failed, lockoutUntil ->
+        MediaLockState(
+            primaryLockType = meta.primaryLockType,
+            hiddenLockType = meta.hiddenLockType,
+            isPrimaryUnlocked = primaryUnlocked,
+            isHiddenUnlocked = hiddenUnlocked,
+            failedAttempts = failed,
+            lockoutUntilMs = lockoutUntil
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MediaLockState())
 
     val termuxStatus: StateFlow<TermuxEnvironmentStatus> = termuxManager.termuxStatus
     val ytDlpStatus: StateFlow<EngineToolStatus> = termuxManager.ytDlpStatus
@@ -324,13 +350,124 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
 
     fun playMediaItem(item: MediaLibraryEntity, onOpenVideo: () -> Unit, onOpenAudio: () -> Unit) {
         if (item.mediaType == LibraryMediaType.AUDIO.name) {
-            val audioList = mediaLibrary.value.filter { it.mediaType == LibraryMediaType.AUDIO.name }
-            val idx = audioList.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-            playbackController.playQueue(audioList.ifEmpty { listOf(item) }, idx)
+            val playableAudio = mediaLibrary.value.filter {
+                it.mediaType == LibraryMediaType.AUDIO.name &&
+                    (!it.isHidden || _isHiddenUnlocked.value) &&
+                    (!it.isLocked || _isPrimaryUnlocked.value || it.id == item.id)
+            }
+            val idx = playableAudio.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+            playbackController.playQueue(playableAudio.ifEmpty { listOf(item) }, idx)
             onOpenAudio()
         } else {
             playbackController.playSingleItem(item)
             onOpenVideo()
+        }
+    }
+
+    fun saveLockCredential(layer: LockLayer, type: LockType, secret: String, onComplete: () -> Unit = {}) {
+        viewModelScope.launch {
+            container.preferences.saveLockCredential(layer, type, secret)
+            _failedLockAttempts.value = 0
+            _lockoutUntilMs.value = 0L
+            if (layer == LockLayer.PRIMARY) {
+                _isPrimaryUnlocked.value = true
+                _snackbarEvents.tryEmit("${type.label} enabled for Locked Media")
+            } else {
+                _isHiddenUnlocked.value = true
+                _snackbarEvents.tryEmit("Layer 2 ${type.label} enabled for Hidden Vault")
+            }
+            onComplete()
+        }
+    }
+
+    fun verifyLockCredential(
+        layer: LockLayer,
+        secret: String,
+        unlockVaultSession: Boolean = true,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val now = System.currentTimeMillis()
+        if (_lockoutUntilMs.value > now) {
+            val secs = ((_lockoutUntilMs.value - now) / 1000L).coerceAtLeast(1L)
+            onResult(false, "Too many attempts. Try again in ${secs}s.")
+            return
+        }
+        viewModelScope.launch {
+            val ok = container.preferences.verifyLockCredential(layer, secret)
+            if (ok) {
+                _failedLockAttempts.value = 0
+                _lockoutUntilMs.value = 0L
+                if (unlockVaultSession) {
+                    if (layer == LockLayer.PRIMARY) {
+                        _isPrimaryUnlocked.value = true
+                    } else {
+                        _isPrimaryUnlocked.value = true
+                        _isHiddenUnlocked.value = true
+                    }
+                }
+                onResult(true, null)
+            } else {
+                val nextAttempts = _failedLockAttempts.value + 1
+                _failedLockAttempts.value = nextAttempts
+                if (nextAttempts >= 5) {
+                    _lockoutUntilMs.value = System.currentTimeMillis() + 15_000L
+                    _failedLockAttempts.value = 0
+                    onResult(false, "Too many wrong attempts. Locked for 15s.")
+                } else {
+                    val remaining = 5 - nextAttempts
+                    onResult(false, "Incorrect code. $remaining attempt(s) left.")
+                }
+            }
+        }
+    }
+
+    fun disablePrimaryLock() {
+        viewModelScope.launch {
+            container.preferences.clearLockCredential(LockLayer.PRIMARY)
+            repository.unlockAndUnhideAllMedia()
+            _isPrimaryUnlocked.value = false
+            _isHiddenUnlocked.value = false
+            _failedLockAttempts.value = 0
+            _lockoutUntilMs.value = 0L
+            _snackbarEvents.tryEmit("Lock turned off. All media unlocked and visible.")
+        }
+    }
+
+    fun disableHiddenVaultSecondLock() {
+        viewModelScope.launch {
+            container.preferences.clearLockCredential(LockLayer.HIDDEN_VAULT)
+            _snackbarEvents.tryEmit("Hidden Vault now uses Layer 1 lock re-verification.")
+        }
+    }
+
+    fun relockVault() {
+        _isPrimaryUnlocked.value = false
+        _isHiddenUnlocked.value = false
+    }
+
+    fun relockHiddenVaultOnly() {
+        _isHiddenUnlocked.value = false
+    }
+
+    fun setMediaLocked(item: MediaLibraryEntity, locked: Boolean) {
+        viewModelScope.launch {
+            if (!locked && item.isHidden) {
+                repository.setMediaHidden(item.id, false)
+            }
+            repository.setMediaLocked(item.id, locked)
+            _snackbarEvents.tryEmit(
+                if (locked) "Locked '${item.title}'" else "Unlocked '${item.title}'"
+            )
+        }
+    }
+
+    fun setMediaHidden(item: MediaLibraryEntity, hidden: Boolean) {
+        viewModelScope.launch {
+            repository.setMediaHidden(item.id, hidden)
+            _snackbarEvents.tryEmit(
+                if (hidden) "Moved '${item.title}' to Hidden Vault (Layer 2)"
+                else "Restored '${item.title}' from Hidden Vault"
+            )
         }
     }
 }

@@ -39,6 +39,15 @@ interface MediaXDao {
     @Query("UPDATE media_library SET savedToGallery = 1 WHERE id = :id")
     suspend fun markSavedToGallery(id: String)
 
+    @Query("UPDATE media_library SET isLocked = :locked WHERE id = :id")
+    suspend fun updateMediaLockState(id: String, locked: Boolean)
+
+    @Query("UPDATE media_library SET isHidden = :hidden, isLocked = CASE WHEN :hidden = 1 THEN 1 ELSE isLocked END WHERE id = :id")
+    suspend fun updateMediaHiddenState(id: String, hidden: Boolean)
+
+    @Query("UPDATE media_library SET isLocked = 0, isHidden = 0")
+    suspend fun unlockAndUnhideAllMedia()
+
     @Query("DELETE FROM media_library WHERE id = :id")
     suspend fun deleteLibraryItem(id: String)
 

@@ -4,6 +4,8 @@ import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 enum class DownloadTaskStatus {
     QUEUED,
@@ -56,6 +58,8 @@ data class MediaLibraryEntity(
     val audioCodec: String?,
     val sourceUrl: String,
     val savedToGallery: Boolean = false,
+    val isLocked: Boolean = false,
+    val isHidden: Boolean = false,
     val createdAtMs: Long
 )
 
@@ -79,9 +83,18 @@ data class ProcessorTaskEntity(
         MediaLibraryEntity::class,
         ProcessorTaskEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MediaXDatabase : RoomDatabase() {
     abstract fun mediaXDao(): MediaXDao
+
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_library ADD COLUMN isLocked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE media_library ADD COLUMN isHidden INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+    }
 }

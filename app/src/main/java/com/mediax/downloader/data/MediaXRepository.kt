@@ -312,12 +312,24 @@ class MediaXRepository(
     suspend fun saveAllToGallery(items: List<MediaLibraryEntity>): Int {
         var count = 0
         for (item in items) {
-            if (!item.savedToGallery) {
+            if (!item.savedToGallery && !item.isLocked && !item.isHidden) {
                 val res = saveItemToGallery(item)
                 if (res.isSuccess) count++
             }
         }
         return count
+    }
+
+    suspend fun setMediaLocked(id: String, locked: Boolean) = withContext(Dispatchers.IO) {
+        dao.updateMediaLockState(id, locked)
+    }
+
+    suspend fun setMediaHidden(id: String, hidden: Boolean) = withContext(Dispatchers.IO) {
+        dao.updateMediaHiddenState(id, hidden)
+    }
+
+    suspend fun unlockAndUnhideAllMedia() = withContext(Dispatchers.IO) {
+        dao.unlockAndUnhideAllMedia()
     }
 
     suspend fun deleteLibraryItem(item: MediaLibraryEntity) = withContext(Dispatchers.IO) {
