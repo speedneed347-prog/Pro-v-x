@@ -23,6 +23,7 @@ import com.mediax.downloader.domain.ProcessorStatus
 import com.mediax.downloader.domain.SecurityHashHelper
 import com.mediax.downloader.termux.TermuxConnectionManager
 import com.mediax.downloader.termux.TermuxConstants
+import com.mediax.downloader.util.BraveBrowserHelper
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -240,5 +241,43 @@ class MediaXRobolectricTest {
 
         composeTestRule.onNodeWithTag("setup_primary_pin_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("setup_primary_pattern_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun braveBrowserHelper_resolvesSafeUrlsAndBlocksDangerousSchemes() {
+        assertEquals("https://search.brave.com", BraveBrowserHelper.resolveSafeUrlOrSearch(""))
+        assertEquals("https://example.com", BraveBrowserHelper.resolveSafeUrlOrSearch("example.com"))
+        assertEquals("http://example.com/video", BraveBrowserHelper.resolveSafeUrlOrSearch("http://example.com/video"))
+        assertTrue(
+            BraveBrowserHelper.resolveSafeUrlOrSearch("best tutorials")!!
+                .startsWith("https://search.brave.com/search?q=")
+        )
+        assertEquals(null, BraveBrowserHelper.resolveSafeUrlOrSearch("javascript:alert(1)"))
+        assertEquals(null, BraveBrowserHelper.resolveSafeUrlOrSearch("file:///etc/passwd"))
+        assertEquals(null, BraveBrowserHelper.resolveSafeUrlOrSearch("data:text/html,hi"))
+    }
+
+    @Test
+    fun homeDownloaderModes_andBraveTabWorkCleanly() {
+        composeTestRule.waitForIdle()
+        // Home shows both Downloader modes
+        composeTestRule.onNodeWithTag("home_screen_list").performScrollToNode(hasTestTag("single_video_mode_tab"))
+        composeTestRule.onNodeWithTag("single_video_mode_tab").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("page_explorer_mode_tab").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("quick_download_button").assertIsDisplayed()
+
+        // Switch to Page Explorer mode and confirm Explore Page button appears
+        composeTestRule.onNodeWithTag("page_explorer_mode_tab").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("open_page_explorer_button").assertIsDisplayed()
+
+        // Open Brave integration tab
+        composeTestRule.onNodeWithTag("nav_tab_brave").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("brave_integration_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("brave_status_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("brave_integration_screen")
+            .performScrollToNode(hasTestTag("send_to_page_explorer_button"))
+        composeTestRule.onNodeWithTag("send_to_page_explorer_button").assertIsDisplayed()
     }
 }

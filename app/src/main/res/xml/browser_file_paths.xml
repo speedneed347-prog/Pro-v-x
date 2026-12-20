@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<paths>
-    <external-files-path name="browser_downloads" path="Download/" />
-    <files-path name="browser_private_downloads" path="browser_downloads/" />
-</paths>

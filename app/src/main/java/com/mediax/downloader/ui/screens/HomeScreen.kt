@@ -29,11 +29,13 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -95,9 +97,11 @@ import com.mediax.downloader.data.DownloadTaskStatus
 import com.mediax.downloader.domain.ExtractionResult
 import com.mediax.downloader.domain.InstallState
 import com.mediax.downloader.domain.MediaXError
+import com.mediax.downloader.ui.DownloaderMode
 import com.mediax.downloader.ui.MediaXViewModel
 import com.mediax.downloader.ui.components.DiscoveredMediaCard
 import com.mediax.downloader.ui.components.RunningProcessorsSection
+import com.mediax.downloader.ui.components.WebViewPageExplorerDialog
 
 @Composable
 fun HomeScreen(
@@ -107,6 +111,8 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     val urlInput by viewModel.urlInput.collectAsStateWithLifecycle()
+    val downloaderMode by viewModel.downloaderMode.collectAsStateWithLifecycle()
+    val isPageExplorerOpen by viewModel.isPageExplorerOpen.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
     val extractionResult by viewModel.extractionResult.collectAsStateWithLifecycle()
     val videoConfigs by viewModel.videoConfigs.collectAsStateWithLifecycle()
@@ -143,11 +149,13 @@ fun HomeScreen(
                 )
             }
 
-            // 2. URL Input Section
+            // 2. Two-Mode Downloader Section (Single Video vs WebView Page Explorer)
             item {
                 UrlInputSection(
+                    mode = downloaderMode,
                     urlInput = urlInput,
                     isScanning = isScanning,
+                    onModeChanged = viewModel::setDownloaderMode,
                     onUrlChanged = viewModel::onUrlInputChanged,
                     onPasteClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -158,7 +166,8 @@ fun HomeScreen(
                     },
                     onClearClick = viewModel::clearUrl,
                     onScanClick = viewModel::scanWebpage,
-                    onQuickDownloadClick = viewModel::quickDownload
+                    onQuickDownloadClick = viewModel::quickDownload,
+                    onOpenExplorerClick = { viewModel.openInPageExplorer(urlInput) }
                 )
             }
 
@@ -306,6 +315,17 @@ fun HomeScreen(
                     )
                 }
             }
+        }
+
+        if (isPageExplorerOpen) {
+            WebViewPageExplorerDialog(
+                initialUrlOrQuery = urlInput,
+                onExtractMetadata = { targetUrl ->
+                    viewModel.scanSpecificUrl(targetUrl)
+                },
+                onMessage = viewModel::showSnackbar,
+                onClose = { viewModel.setPageExplorerOpen(false) }
+            )
         }
     }
 }
@@ -618,13 +638,16 @@ private fun StatusPill(
 
 @Composable
 private fun UrlInputSection(
+    mode: DownloaderMode,
     urlInput: String,
     isScanning: Boolean,
+    onModeChanged: (DownloaderMode) -> Unit,
     onUrlChanged: (String) -> Unit,
     onPasteClick: () -> Unit,
     onClearClick: () -> Unit,
     onScanClick: () -> Unit,
-    onQuickDownloadClick: () -> Unit
+    onQuickDownloadClick: () -> Unit,
+    onOpenExplorerClick: () -> Unit
 ) {
     Card(
         shape = MaterialTheme.shapes.large,
@@ -632,13 +655,72 @@ private fun UrlInputSection(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
+            // Two-mode Downloader Selector
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    DownloaderModeTab(
+                        selected = mode == DownloaderMode.SINGLE_VIDEO,
+                        icon = Icons.Rounded.Videocam,
+                        label = "Single Video",
+                        onClick = { onModeChanged(DownloaderMode.SINGLE_VIDEO) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("single_video_mode_tab")
+                    )
+                    DownloaderModeTab(
+                        selected = mode == DownloaderMode.PAGE_EXPLORER,
+                        icon = Icons.Rounded.Explore,
+                        label = "Page Explorer",
+                        onClick = { onModeChanged(DownloaderMode.PAGE_EXPLORER) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("page_explorer_mode_tab")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (mode == DownloaderMode.SINGLE_VIDEO) {
+                Text(
+                    text = "Paste a direct video link to fetch metadata or download quickly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Text(
+                    text = "1. Browse page in WebView  →  2. Find videos  →  3. Extract metadata & download",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             OutlinedTextField(
                 value = urlInput,
                 onValueChange = onUrlChanged,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("url_input_field"),
-                placeholder = { Text(stringResource(R.string.url_input_hint)) },
+                placeholder = {
+                    Text(
+                        if (mode == DownloaderMode.SINGLE_VIDEO) {
+                            "Paste single video or audio URL"
+                        } else {
+                            "Enter webpage URL or search keywords"
+                        }
+                    )
+                },
                 singleLine = false,
                 maxLines = 3,
                 shape = MaterialTheme.shapes.medium,
@@ -687,44 +769,123 @@ private fun UrlInputSection(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = onScanClick,
-                    enabled = !isScanning,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("scan_webpage_button"),
-                    shape = MaterialTheme.shapes.medium
+            if (mode == DownloaderMode.SINGLE_VIDEO) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (isScanning) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    } else {
-                        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Button(
+                        onClick = onScanClick,
+                        enabled = !isScanning,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("scan_webpage_button"),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        if (isScanning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Get Metadata")
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_scan_webpage))
-                }
 
-                FilledTonalButton(
-                    onClick = onQuickDownloadClick,
-                    enabled = !isScanning,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_download_button"),
-                    shape = MaterialTheme.shapes.medium
+                    FilledTonalButton(
+                        onClick = onQuickDownloadClick,
+                        enabled = !isScanning,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_download_button"),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_quick_download))
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_quick_download))
+                    Button(
+                        onClick = onOpenExplorerClick,
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .testTag("open_page_explorer_button"),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Explore Page")
+                    }
+
+                    FilledTonalButton(
+                        onClick = onScanClick,
+                        enabled = !isScanning,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("scan_webpage_button"),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        if (isScanning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Scan URL")
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DownloaderModeTab(
+    selected: Boolean,
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.small,
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+        modifier = modifier.heightIn(min = 48.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

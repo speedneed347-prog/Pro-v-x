@@ -66,6 +66,11 @@ enum class MaintenanceType(
     )
 }
 
+enum class DownloaderMode {
+    SINGLE_VIDEO,
+    PAGE_EXPLORER
+}
+
 class MediaXViewModel(application: Application) : AndroidViewModel(application) {
 
     private val container = (application as MediaXApplication).container
@@ -75,6 +80,12 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _urlInput = MutableStateFlow("")
     val urlInput: StateFlow<String> = _urlInput.asStateFlow()
+
+    private val _downloaderMode = MutableStateFlow(DownloaderMode.SINGLE_VIDEO)
+    val downloaderMode: StateFlow<DownloaderMode> = _downloaderMode.asStateFlow()
+
+    private val _isPageExplorerOpen = MutableStateFlow(false)
+    val isPageExplorerOpen: StateFlow<Boolean> = _isPageExplorerOpen.asStateFlow()
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -142,6 +153,32 @@ class MediaXViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onUrlInputChanged(value: String) {
         _urlInput.value = value
+    }
+
+    fun setDownloaderMode(mode: DownloaderMode) {
+        _downloaderMode.value = mode
+    }
+
+    fun setPageExplorerOpen(open: Boolean) {
+        _isPageExplorerOpen.value = open
+    }
+
+    fun openInPageExplorer(url: String) {
+        if (url.isNotBlank()) {
+            _urlInput.value = url
+        }
+        _downloaderMode.value = DownloaderMode.PAGE_EXPLORER
+        _isPageExplorerOpen.value = true
+    }
+
+    fun scanSpecificUrl(url: String) {
+        _urlInput.value = url
+        _isPageExplorerOpen.value = false
+        scanWebpage()
+    }
+
+    fun showSnackbar(message: String) {
+        _snackbarEvents.tryEmit(message)
     }
 
     fun clearUrl() {
