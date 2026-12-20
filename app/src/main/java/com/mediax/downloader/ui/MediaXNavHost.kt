@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -41,6 +43,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.mediax.downloader.data.LibraryMediaType
 import com.mediax.downloader.ui.components.MiniAudioPlayerBar
+import com.mediax.browser.ui.BrowserScreen
 import com.mediax.downloader.ui.screens.AudioPlayerScreen
 import com.mediax.downloader.ui.screens.EngineManagerScreen
 import com.mediax.downloader.ui.screens.HomeScreen
@@ -50,6 +53,7 @@ import kotlinx.coroutines.flow.collectLatest
 
 object MediaXRoutes {
     const val HOME = "home"
+    const val BROWSER = "browser"
     const val LIBRARY = "library"
     const val ENGINES = "engines"
     const val VIDEO_PLAYER = "video_player"
@@ -66,6 +70,7 @@ private data class NavTab(
 
 private val topTabs = listOf(
     NavTab(MediaXRoutes.HOME, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_tab_home"),
+    NavTab(MediaXRoutes.BROWSER, R.string.nav_browser, Icons.Filled.Public, Icons.Outlined.Public, "nav_tab_browser"),
     NavTab(MediaXRoutes.LIBRARY, R.string.nav_library, Icons.Filled.VideoLibrary, Icons.Outlined.VideoLibrary, "nav_tab_library"),
     NavTab(MediaXRoutes.ENGINES, R.string.nav_engines, Icons.Filled.Build, Icons.Outlined.Build, "nav_tab_engines")
 )
@@ -172,6 +177,9 @@ fun MediaXAppShell(
                             viewModel = viewModel,
                             onOpenEngineManager = { navigateTab(MediaXRoutes.ENGINES) }
                         )
+                    }
+                    composable(MediaXRoutes.BROWSER) {
+                        BrowserScreen()
                     }
                     composable(MediaXRoutes.LIBRARY) {
                         MediaLibraryScreen(
