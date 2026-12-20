@@ -234,7 +234,9 @@ class RuntimePackageManager(
             val abiOk = RuntimeBinaryValidator.isAbiCompatible(info.architecture, env.deviceAbis)
             val bionicOk = info.isAndroidBionicCompatible != false
             val execOk = bundled.canExecute()
-            val probe = if (abiOk && bionicOk && execOk) {
+            val missingDeps = ensureExecutableDepsReady(bundled)
+            val depsOk = missingDeps.isEmpty()
+            val probe = if (abiOk && bionicOk && execOk && depsOk) {
                 val args = if (pkgId == RuntimePackageId.FFMPEG || pkgId == RuntimePackageId.FFPROBE) listOf("-version") else listOf("--version")
                 processEngine.execute(
                     jobId = "compat_${pkgId.id}",
@@ -247,7 +249,7 @@ class RuntimePackageManager(
                 null
             }
             val verLine = probe?.stdout?.lineSequence()?.firstOrNull()?.trim()?.take(80)
-            val compatOk = info.format == BinaryFormat.ELF && abiOk && bionicOk && execOk && (probe?.isSuccess == true)
+            val compatOk = info.format == BinaryFormat.ELF && abiOk && bionicOk && execOk && depsOk && (probe?.isSuccess == true)
             if (compatOk) compatibleCount++
 
             val issue = when {
@@ -255,8 +257,19 @@ class RuntimePackageManager(
                 !abiOk -> "ABI mismatch: binary is ${info.architecture ?: "unknown"}, device supports ${env.deviceAbis.joinToString()}."
                 info.isAndroidBionicCompatible == false -> "Incompatible libc (${info.elfInterpreter}): Linux glibc/musl binaries cannot run on Android."
                 !execOk -> "Missing execute permission on ${bundled.absolutePath}. Ensure android:extractNativeLibs=\"true\"."
+                !depsOk -> "Unresolved dynamic dependencies: ${missingDeps.joinToString(", ")}."
                 probe != null && !probe.isSuccess -> "Execution failed (${probe.status.name}): ${probe.errorMessage ?: "non-zero exit"}."
                 else -> null
+            }
+            val libcSummary = when (info.isAndroidBionicCompatible) {
+                true -> {
+                    val base = info.elfInterpreter ?: "Static ELF (compatible)"
+                    if (info.isSelfContainedSystemOnly == true) "$base • system libs only"
+                    else if (depsOk) "$base • all deps resolved"
+                    else "$base • missing: ${missingDeps.joinToString(", ")}"
+                }
+                false -> "INCOMPATIBLE: ${info.elfInterpreter}"
+                null -> "Could not determine interpreter"
             }
 
             entries.add(
@@ -268,11 +281,7 @@ class RuntimePackageManager(
                     isCompatible = compatOk,
                     formatDetail = info.detail,
                     abiDetail = "${info.architecture ?: "unknown"} (${if (abiOk) "matches" else "mismatch"})",
-                    libcDetail = when (info.isAndroidBionicCompatible) {
-                        true -> info.elfInterpreter ?: "Static ELF (compatible)"
-                        false -> "INCOMPATIBLE: ${info.elfInterpreter}"
-                        null -> "Could not determine interpreter"
-                    },
+                    libcDetail = libcSummary,
                     pageAlignmentDetail = when (info.is16KbPageAligned) {
                         true -> "16KB aligned (Android 15 ready)"
                         false -> "4KB aligned (may fail on 16KB page devices)"
@@ -360,7 +369,10 @@ class RuntimePackageManager(
 
     suspend fun verifyPackage(pkgId: RuntimePackageId): RuntimePackageRecord = withContext(Dispatchers.IO) {
         setBusy(true, "Verifying ${pkgId.displayName}...")
-        bundleExtractor.ensureExtracted(force = false)
+        val extractResult = bundleExtractor.ensureExtracted(force = false)
+        if (extractResult.errorMessage != null) {
+            paths.appendLog("ERROR", "VERIFY", extractResult.errorMessage)
+        }
         val env = getEnvironmentInfo()
         val stored = paths.loadManifest()
         val verified = verifyPackageInternal(pkgId, stored[pkgId], env)
@@ -538,7 +550,10 @@ class RuntimePackageManager(
     }
 
     suspend fun runVersionProbe(pkgId: RuntimePackageId): ProcessExecutionResult = withContext(Dispatchers.IO) {
-        bundleExtractor.ensureExtracted(force = false)
+        val extractResult = bundleExtractor.ensureExtracted(force = false)
+        if (extractResult.errorMessage != null) {
+            paths.appendLog("ERROR", "PROBE", extractResult.errorMessage)
+        }
         val bundled = paths.bundledLibraryFile(pkgId)
         val staged = paths.packageFile(pkgId)
         val bundledPython = paths.bundledLibraryFile(RuntimePackageId.PYTHON)
@@ -557,6 +572,17 @@ class RuntimePackageManager(
                 }
             )
         }
+        val missingDeps = ensureExecutableDepsReady(File(targetPath))
+        if (missingDeps.isNotEmpty()) {
+            val depErr = "Missing dynamic dependencies for ${pkgId.displayName}: ${missingDeps.joinToString(", ")}."
+            paths.appendLog("ERROR", "PROBE", depErr)
+            _uiState.update { it.copy(logs = paths.readRecentLogs(), lastMessage = depErr) }
+            return@withContext ProcessExecutionResult(
+                jobId = "probe_${pkgId.id}",
+                status = ProcessExecutionStatus.FAILED,
+                errorMessage = depErr
+            )
+        }
         val args = when {
             pkgId == RuntimePackageId.YTDLP -> RuntimeProcessEngine.buildYtDlpVersionArgs(staged.absolutePath)
             pkgId == RuntimePackageId.FFMPEG || pkgId == RuntimePackageId.FFPROBE -> listOf("-version")
@@ -569,11 +595,20 @@ class RuntimePackageManager(
             args = args,
             timeoutMs = 15_000L
         )
+        var capSummary = ""
+        if (result.isSuccess && pkgId == RuntimePackageId.FFMPEG) {
+            val caps = runFfmpegCapabilityChecks(targetPath)
+            capSummary = if (caps.ok) {
+                " [encoders=${caps.encodersCount}, decoders=${caps.decodersCount}, formats=${caps.formatsCount}]"
+            } else {
+                " [capability check warning: ${caps.error}]"
+            }
+        }
         _uiState.update {
             it.copy(
                 logs = paths.readRecentLogs(),
                 lastMessage = if (result.isSuccess) {
-                    "${pkgId.displayName}: ${result.stdout.lineSequence().firstOrNull().orEmpty()}"
+                    "${pkgId.displayName}: ${result.stdout.lineSequence().firstOrNull().orEmpty()}$capSummary"
                 } else {
                     "${pkgId.displayName} probe (${result.status.name}): ${result.errorMessage ?: "failed"}"
                 }
@@ -953,8 +988,10 @@ class RuntimePackageManager(
             val info = RuntimeBinaryValidator.inspectBinary(bundled, computeHash = true)
             val abiOk = RuntimeBinaryValidator.isAbiCompatible(info.architecture, env.deviceAbis)
             val bionicOk = info.isAndroidBionicCompatible != false
+            val missingDeps = ensureExecutableDepsReady(bundled)
+            val depsOk = missingDeps.isEmpty()
             val args = if (pkgId == RuntimePackageId.FFMPEG || pkgId == RuntimePackageId.FFPROBE) listOf("-version") else listOf("--version")
-            val probe = if (abiOk && bionicOk && bundled.canExecute()) {
+            val probe = if (abiOk && bionicOk && bundled.canExecute() && depsOk) {
                 processEngine.execute(
                     jobId = "verify_${pkgId.id}",
                     label = "Verify ${pkgId.displayName}",
@@ -965,18 +1002,26 @@ class RuntimePackageManager(
             } else {
                 null
             }
+            val caps = if (pkgId == RuntimePackageId.FFMPEG && probe?.isSuccess == true) {
+                runFfmpegCapabilityChecks(bundled.absolutePath)
+            } else null
             val versionLine = probe?.stdout?.lineSequence()?.firstOrNull()?.trim()?.take(80)
             val status = when {
-                info.format != BinaryFormat.ELF || !abiOk || !bionicOk || !bundled.canExecute() ->
+                info.format != BinaryFormat.ELF || !abiOk || !bionicOk || !bundled.canExecute() || !depsOk ->
                     RuntimePackageStatus.VERIFICATION_FAILED
-                probe?.isSuccess == true -> RuntimePackageStatus.INSTALLED
+                probe?.isSuccess == true && (caps == null || caps.ok) -> RuntimePackageStatus.INSTALLED
                 else -> RuntimePackageStatus.VERIFICATION_FAILED
             }
             val diag = when {
                 !abiOk -> "ABI mismatch (${info.architecture} vs ${env.deviceAbis.joinToString()})."
                 info.isAndroidBionicCompatible == false -> "Incompatible non-Bionic libc (${info.elfInterpreter})."
                 !bundled.canExecute() -> "Not executable. Enable android:extractNativeLibs=\"true\"."
-                probe?.isSuccess == true -> "Verified executable via ProcessBuilder (${info.detail})."
+                !depsOk -> "Unresolved dynamic dependencies: ${missingDeps.joinToString(", ")}."
+                caps != null && !caps.ok -> "FFmpeg capability check failed: ${caps.error}"
+                probe?.isSuccess == true -> {
+                    val capNote = caps?.let { " | encoders=${it.encodersCount}, decoders=${it.decodersCount}, formats=${it.formatsCount}" }.orEmpty()
+                    "Verified executable via ProcessBuilder (${info.detail})$capNote."
+                }
                 else -> "Version probe failed: ${probe?.errorMessage ?: "non-zero exit"}"
             }
             return RuntimePackageRecord(
@@ -1049,6 +1094,41 @@ class RuntimePackageManager(
         }
 
         return inspectPackageOnDisk(pkgId, previous, env)
+    }
+
+    private data class FfmpegCapabilityResult(
+        val ok: Boolean,
+        val encodersCount: Int = 0,
+        val decodersCount: Int = 0,
+        val formatsCount: Int = 0,
+        val error: String? = null
+    )
+
+    private fun ensureExecutableDepsReady(executableFile: File): List<String> {
+        var missing = processEngine.findMissingDependenciesFor(executableFile)
+        if (missing.isNotEmpty()) {
+            paths.appendLog(
+                "WARN",
+                "LINKER",
+                "Missing dependencies for ${executableFile.name}: ${missing.joinToString(", ")}. Attempting bundle repair..."
+            )
+            bundleExtractor.ensureExtracted(force = true)
+            missing = processEngine.findMissingDependenciesFor(executableFile)
+        }
+        return missing
+    }
+
+    private suspend fun runFfmpegCapabilityChecks(ffmpegPath: String): FfmpegCapabilityResult {
+        val enc = processEngine.execute("cap_enc", "FFmpeg encoders", ffmpegPath, RuntimeProcessEngine.buildEncodersArgs(), timeoutMs = 10_000L)
+        if (!enc.isSuccess) return FfmpegCapabilityResult(false, error = "encoders: ${enc.errorMessage ?: "exit ${enc.exitCode}"}")
+        val dec = processEngine.execute("cap_dec", "FFmpeg decoders", ffmpegPath, RuntimeProcessEngine.buildDecodersArgs(), timeoutMs = 10_000L)
+        if (!dec.isSuccess) return FfmpegCapabilityResult(false, error = "decoders: ${dec.errorMessage ?: "exit ${dec.exitCode}"}")
+        val fmt = processEngine.execute("cap_fmt", "FFmpeg formats", ffmpegPath, RuntimeProcessEngine.buildFormatsArgs(), timeoutMs = 10_000L)
+        if (!fmt.isSuccess) return FfmpegCapabilityResult(false, error = "formats: ${fmt.errorMessage ?: "exit ${fmt.exitCode}"}")
+        val encCount = enc.stdout.lineSequence().count { it.length > 8 && it.startsWith(" ") && it[1] in "VAS" }
+        val decCount = dec.stdout.lineSequence().count { it.length > 8 && it.startsWith(" ") && it[1] in "VAS" }
+        val fmtCount = fmt.stdout.lineSequence().count { it.length > 4 && it.startsWith(" ") && (it[1] == 'D' || it[2] == 'E') }
+        return FfmpegCapabilityResult(ok = true, encodersCount = encCount, decodersCount = decCount, formatsCount = fmtCount)
     }
 
     private fun fetchLatestYtDlpRelease(): OfficialYtDlpRelease {

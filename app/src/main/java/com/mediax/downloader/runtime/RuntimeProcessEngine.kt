@@ -71,17 +71,7 @@ class RuntimeProcessEngine(private val paths: RuntimePaths) {
             }
             val env = pb.environment()
             val isPython = execFile.name.contains("python", ignoreCase = true)
-            val orderedLibDirs = buildList {
-                if (isPython) {
-                    if (paths.pythonLibDir.exists()) add(paths.pythonLibDir.absolutePath)
-                    if (paths.ffmpegLibDir.exists()) add(paths.ffmpegLibDir.absolutePath)
-                } else {
-                    if (paths.ffmpegLibDir.exists()) add(paths.ffmpegLibDir.absolutePath)
-                    if (paths.pythonLibDir.exists()) add(paths.pythonLibDir.absolutePath)
-                }
-                if (paths.nativeLibraryDirPath.isNotBlank()) add(paths.nativeLibraryDirPath)
-                if (paths.libDir.exists()) add(paths.libDir.absolutePath)
-            }.distinct()
+            val orderedLibDirs = buildLibrarySearchDirs(isPython).map { it.absolutePath }
             if (orderedLibDirs.isNotEmpty()) {
                 env["LD_LIBRARY_PATH"] = (orderedLibDirs + listOfNotNull(env["LD_LIBRARY_PATH"]))
                     .filter { it.isNotBlank() }
@@ -167,6 +157,21 @@ class RuntimeProcessEngine(private val paths: RuntimePaths) {
                 "PROC",
                 "Finished [$jobId] exit=$exitCode (${elapsed}ms)"
             )
+            val rawErrLine = if (exitCode != 0) stderr.lineSequence().lastOrNull { it.isNotBlank() } else null
+            val enrichedErr = if (exitCode != 0 && rawErrLine != null &&
+                (stderr.contains("CANNOT LINK EXECUTABLE", ignoreCase = true) ||
+                    stderr.contains("not found: needed by", ignoreCase = true))
+            ) {
+                val insp = RuntimeBinaryValidator.inspectBinary(execFile, computeHash = false)
+                val missing = RuntimeBinaryValidator.findMissingDependencies(insp.neededLibraries, buildLibrarySearchDirs(isPython))
+                buildString {
+                    append(rawErrLine)
+                    if (missing.isNotEmpty()) append(" [missing deps: ${missing.joinToString(", ")}]")
+                    append(" [LD_LIBRARY_PATH=${env["LD_LIBRARY_PATH"].orEmpty()}]")
+                }
+            } else {
+                rawErrLine
+            }
             ProcessExecutionResult(
                 jobId = jobId,
                 status = status,
@@ -175,7 +180,7 @@ class RuntimeProcessEngine(private val paths: RuntimePaths) {
                 stderr = stderr,
                 durationMs = elapsed,
                 commandPreview = preview,
-                errorMessage = if (exitCode != 0) stderr.lineSequence().lastOrNull { it.isNotBlank() } else null
+                errorMessage = enrichedErr
             )
         } catch (e: IOException) {
             val msg = e.message.orEmpty()
@@ -232,6 +237,28 @@ class RuntimeProcessEngine(private val paths: RuntimePaths) {
         keys.forEach { cancel(it) }
     }
 
+    fun buildLibrarySearchDirs(isPython: Boolean): List<File> = buildList {
+        if (isPython) {
+            if (paths.pythonLibDir.exists()) add(paths.pythonLibDir)
+            if (paths.ffmpegLibDir.exists()) add(paths.ffmpegLibDir)
+        } else {
+            if (paths.ffmpegLibDir.exists()) add(paths.ffmpegLibDir)
+            if (paths.pythonLibDir.exists()) add(paths.pythonLibDir)
+        }
+        if (paths.nativeLibraryDirPath.isNotBlank()) {
+            val nativeDir = File(paths.nativeLibraryDirPath)
+            if (nativeDir.exists()) add(nativeDir)
+        }
+        if (paths.libDir.exists()) add(paths.libDir)
+    }.distinctBy { it.absolutePath }
+
+    fun findMissingDependenciesFor(execFile: File): List<String> {
+        val insp = RuntimeBinaryValidator.inspectBinary(execFile, computeHash = false)
+        if (insp.format != BinaryFormat.ELF) return emptyList()
+        val isPython = execFile.name.contains("python", ignoreCase = true)
+        return RuntimeBinaryValidator.findMissingDependencies(insp.neededLibraries, buildLibrarySearchDirs(isPython))
+    }
+
     private fun updateLastLine(jobId: String, line: String) {
         if (line.isBlank()) return
         _runningJobs.update { current ->
@@ -283,8 +310,29 @@ class RuntimeProcessEngine(private val paths: RuntimePaths) {
         fun buildConvertArgs(inputPath: String, outputPath: String): List<String> =
             listOf("-y", "-i", inputPath, "-movflags", "+faststart", outputPath)
 
-        fun buildCompressArgs(inputPath: String, outputPath: String, crf: Int = 28): List<String> =
+        fun buildCompressArgs(
+            inputPath: String,
+            outputPath: String,
+            crf: Int = 28,
+            videoCodec: String = "mpeg4"
+        ): List<String> = if (videoCodec == "libx264") {
             listOf("-y", "-i", inputPath, "-vcodec", "libx264", "-crf", crf.coerceIn(18, 40).toString(), "-preset", "veryfast", "-c:a", "aac", outputPath)
+        } else {
+            val qScale = ((crf.coerceIn(18, 40) - 18) * 20 / 22 + 3).coerceIn(2, 31)
+            listOf("-y", "-i", inputPath, "-vcodec", videoCodec, "-q:v", qScale.toString(), "-c:a", "aac", outputPath)
+        }
+
+        fun buildEncodersArgs(): List<String> = listOf("-hide_banner", "-encoders")
+        fun buildDecodersArgs(): List<String> = listOf("-hide_banner", "-decoders")
+        fun buildFormatsArgs(): List<String> = listOf("-hide_banner", "-formats")
+
+        fun buildSelfTestVideoArgs(outputPath: String): List<String> = listOf(
+            "-y", "-hide_banner",
+            "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=15",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+            "-c:v", "mpeg4", "-c:a", "aac",
+            "-shortest", outputPath
+        )
 
         fun buildFfprobeInspectArgs(inputPath: String): List<String> =
             listOf("-v", "error", "-print_format", "json", "-show_format", "-show_streams", inputPath)

@@ -89,6 +89,10 @@ data class BinaryInspectionResult(
     val isExecutableFlagSet: Boolean = false,
     val sizeBytes: Long = 0L,
     val sha256: String? = null,
+    val neededLibraries: List<String> = emptyList(),
+    val soname: String? = null,
+    val runpath: String? = null,
+    val isSelfContainedSystemOnly: Boolean? = null,
     val detail: String = ""
 )
 

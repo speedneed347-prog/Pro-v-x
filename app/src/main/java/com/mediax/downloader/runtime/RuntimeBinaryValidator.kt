@@ -9,10 +9,61 @@ object RuntimeBinaryValidator {
 
     private const val STREAM_BUFFER_SIZE = 64 * 1024
     private const val PT_LOAD = 1
+    private const val PT_DYNAMIC = 2
     private const val PT_INTERP = 3
+    private const val DT_NULL = 0L
+    private const val DT_NEEDED = 1L
+    private const val DT_STRTAB = 5L
+    private const val DT_STRSZ = 10L
+    private const val DT_SONAME = 14L
+    private const val DT_RPATH = 15L
+    private const val DT_RUNPATH = 29L
     private const val ET_EXEC = 2
     private const val ET_DYN = 3
     private const val PAGE_SIZE_16KB = 16_384L
+
+    val ANDROID_SYSTEM_LIBS: Set<String> = setOf(
+        "libc.so",
+        "libm.so",
+        "libdl.so",
+        "liblog.so",
+        "libz.so",
+        "libandroid.so",
+        "libmediandk.so",
+        "libcamera2ndk.so",
+        "libOpenSLES.so",
+        "libOpenMAXAL.so",
+        "libaaudio.so",
+        "libGLESv2.so",
+        "libGLESv3.so",
+        "libEGL.so",
+        "libjnigraphics.so",
+        "libvulkan.so",
+        "libnativewindow.so",
+        "libsync.so",
+        "libneuralnetworks.so",
+        "libicu.so",
+        "libstdc++.so"
+    )
+
+    fun isSystemLibrary(name: String): Boolean = name in ANDROID_SYSTEM_LIBS
+
+    fun findMissingDependencies(neededLibraries: List<String>, searchDirs: List<File>): List<String> {
+        if (neededLibraries.isEmpty()) return emptyList()
+        return neededLibraries.filter { libName ->
+            if (isSystemLibrary(libName)) {
+                false
+            } else {
+                searchDirs.none { dir ->
+                    if (!dir.exists() || !dir.isDirectory) false
+                    else {
+                        val candidate = File(dir, libName)
+                        candidate.exists() && candidate.length() > 0L && candidate.canRead()
+                    }
+                }
+            }
+        }
+    }
 
     fun computeSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -53,9 +104,10 @@ object RuntimeBinaryValidator {
     }
 
     /**
-     * Inspects a file's actual header bytes and ELF program headers (PT_INTERP, PT_LOAD)
-     * to determine binary format, ABI, PIE status, Android Bionic vs Linux glibc compatibility,
-     * and Android 15 16KB page-alignment without executing the file or calling System.loadLibrary().
+     * Inspects a file's actual header bytes and ELF program headers (PT_INTERP, PT_LOAD,
+     * PT_DYNAMIC) to determine binary format, ABI, PIE status, Android Bionic vs Linux glibc
+     * compatibility, DT_NEEDED/DT_SONAME/DT_RUNPATH, and Android 15 16KB page-alignment
+     * without executing the file or calling System.loadLibrary().
      */
     fun inspectBinary(file: File, computeHash: Boolean = true): BinaryInspectionResult {
         if (!file.exists() || !file.isFile) {
@@ -98,15 +150,23 @@ object RuntimeBinaryValidator {
             }
             val isPieOrShared = eType == ET_DYN
 
-            // Parse program headers if full ELF header is present
             var interp: String? = null
             var minLoadAlign: Long? = null
+            val neededLibs = mutableListOf<String>()
+            var soname: String? = null
+            var runpath: String? = null
+
             if ((is64Bit && readCount >= 56) || (!is64Bit && readCount >= 44)) {
                 runCatching {
                     RandomAccessFile(file, "r").use { raf ->
                         val phOff = if (is64Bit) readU64(header, 32, isLittleEndian) else readU32(header, 28, isLittleEndian)
                         val phEntSize = if (is64Bit) readU16(header, 54, isLittleEndian) else readU16(header, 42, isLittleEndian)
                         val phNum = if (is64Bit) readU16(header, 56, isLittleEndian) else readU16(header, 44, isLittleEndian)
+
+                        data class LoadSegment(val offset: Long, val vaddr: Long, val fileSize: Long)
+                        val loadSegments = mutableListOf<LoadSegment>()
+                        var dynOff = 0L
+                        var dynSize = 0L
 
                         if (phOff > 0L && phEntSize >= 32 && phNum in 1..64 && phOff + phEntSize.toLong() * phNum <= size) {
                             val phBuf = ByteArray(phEntSize)
@@ -115,24 +175,88 @@ object RuntimeBinaryValidator {
                                 val got = raf.read(phBuf)
                                 if (got < 32) break
                                 val pType = readU32(phBuf, 0, isLittleEndian).toInt()
-                                if (pType == PT_INTERP) {
-                                    val pOffset = if (is64Bit) readU64(phBuf, 8, isLittleEndian) else readU32(phBuf, 4, isLittleEndian)
-                                    val pFileSz = if (is64Bit) readU64(phBuf, 32, isLittleEndian) else readU32(phBuf, 16, isLittleEndian)
-                                    if (pOffset >= 0 && pFileSz in 1..256 && pOffset + pFileSz <= size) {
-                                        val iBuf = ByteArray(pFileSz.toInt())
-                                        raf.seek(pOffset)
-                                        val iRead = raf.read(iBuf)
-                                        if (iRead > 0) {
-                                            interp = String(iBuf, 0, iRead, Charsets.US_ASCII)
-                                                .substringBefore('\u0000')
-                                                .trim()
+                                val pOffset = if (is64Bit) readU64(phBuf, 8, isLittleEndian) else readU32(phBuf, 4, isLittleEndian)
+                                val pVaddr = if (is64Bit) readU64(phBuf, 16, isLittleEndian) else readU32(phBuf, 8, isLittleEndian)
+                                val pFileSz = if (is64Bit) readU64(phBuf, 32, isLittleEndian) else readU32(phBuf, 16, isLittleEndian)
+
+                                when (pType) {
+                                    PT_INTERP -> {
+                                        if (pOffset >= 0 && pFileSz in 1..256 && pOffset + pFileSz <= size) {
+                                            val iBuf = ByteArray(pFileSz.toInt())
+                                            raf.seek(pOffset)
+                                            val iRead = raf.read(iBuf)
+                                            if (iRead > 0) {
+                                                interp = String(iBuf, 0, iRead, Charsets.US_ASCII)
+                                                    .substringBefore('\u0000')
+                                                    .trim()
+                                            }
                                         }
                                     }
-                                } else if (pType == PT_LOAD && ((is64Bit && got >= 56) || (!is64Bit && got >= 32))) {
-                                    val pAlign = if (is64Bit) readU64(phBuf, 48, isLittleEndian) else readU32(phBuf, 28, isLittleEndian)
-                                    if (pAlign > 0L) {
-                                        minLoadAlign = if (minLoadAlign == null) pAlign else minOf(minLoadAlign!!, pAlign)
+                                    PT_LOAD -> {
+                                        if (pFileSz > 0L) {
+                                            loadSegments.add(LoadSegment(pOffset, pVaddr, pFileSz))
+                                        }
+                                        if ((is64Bit && got >= 56) || (!is64Bit && got >= 32)) {
+                                            val pAlign = if (is64Bit) readU64(phBuf, 48, isLittleEndian) else readU32(phBuf, 28, isLittleEndian)
+                                            if (pAlign > 0L) {
+                                                minLoadAlign = if (minLoadAlign == null) pAlign else minOf(minLoadAlign!!, pAlign)
+                                            }
+                                        }
                                     }
+                                    PT_DYNAMIC -> {
+                                        if (pOffset >= 0L && pFileSz > 0L && pOffset + pFileSz <= size) {
+                                            dynOff = pOffset
+                                            dynSize = pFileSz
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (dynOff > 0L && dynSize in 8..1_048_576 && loadSegments.isNotEmpty()) {
+                            val dynBuf = ByteArray(dynSize.toInt())
+                            raf.seek(dynOff)
+                            raf.readFully(dynBuf)
+                            val entSize = if (is64Bit) 16 else 8
+                            val entries = mutableListOf<Pair<Long, Long>>()
+                            var strTabVa = 0L
+                            var strTabSz = 0L
+                            var pos = 0
+                            while (pos + entSize <= dynBuf.size) {
+                                val tag = if (is64Bit) readU64(dynBuf, pos, isLittleEndian) else readU32(dynBuf, pos, isLittleEndian)
+                                val value = if (is64Bit) readU64(dynBuf, pos + 8, isLittleEndian) else readU32(dynBuf, pos + 4, isLittleEndian)
+                                if (tag == DT_NULL) break
+                                entries.add(tag to value)
+                                if (tag == DT_STRTAB) strTabVa = value
+                                else if (tag == DT_STRSZ) strTabSz = value
+                                pos += entSize
+                            }
+                            val strSeg = loadSegments.firstOrNull { strTabVa >= it.vaddr && strTabVa < it.vaddr + it.fileSize }
+                            if (strTabVa > 0L && strSeg != null) {
+                                val strOff = strSeg.offset + (strTabVa - strSeg.vaddr)
+                                val maxAvail = (strSeg.fileSize - (strTabVa - strSeg.vaddr)).coerceAtLeast(0L)
+                                val readLen = (if (strTabSz in 1..maxAvail) strTabSz else maxAvail).coerceAtMost(262_144L).toInt()
+                                if (readLen > 0 && strOff + readLen <= size) {
+                                    val strBytes = ByteArray(readLen)
+                                    raf.seek(strOff)
+                                    raf.readFully(strBytes)
+                                    fun dynStr(offset: Long): String? {
+                                        if (offset < 0L || offset >= strBytes.size) return null
+                                        val start = offset.toInt()
+                                        var end = start
+                                        while (end < strBytes.size && strBytes[end] != 0.toByte()) end++
+                                        return String(strBytes, start, end - start, Charsets.UTF_8)
+                                    }
+                                    var rpathVal: String? = null
+                                    for ((tag, value) in entries) {
+                                        when (tag) {
+                                            DT_NEEDED -> dynStr(value)?.takeIf { it.isNotBlank() }?.let { neededLibs.add(it) }
+                                            DT_SONAME -> soname = dynStr(value)?.takeIf { it.isNotBlank() }
+                                            DT_RUNPATH -> runpath = dynStr(value)?.takeIf { it.isNotBlank() }
+                                            DT_RPATH -> rpathVal = dynStr(value)?.takeIf { it.isNotBlank() }
+                                        }
+                                    }
+                                    if (runpath == null && rpathVal != null) runpath = rpathVal
                                 }
                             }
                         }
@@ -151,6 +275,8 @@ object RuntimeBinaryValidator {
             }
 
             val is16KbAligned = minLoadAlign?.let { it >= PAGE_SIZE_16KB }
+            val nonSystemDeps = neededLibs.filterNot(::isSystemLibrary)
+            val isSelfContained = nonSystemDeps.isEmpty()
 
             val detail = buildString {
                 append("ELF ${if (is64Bit) "64-bit" else "32-bit"} ($arch, $elfTypeLabel)")
@@ -169,6 +295,13 @@ object RuntimeBinaryValidator {
                 } else if (is16KbAligned == true) {
                     append(" [16KB aligned]")
                 }
+                if (neededLibs.isNotEmpty()) {
+                    if (isSelfContained) {
+                        append(" [system libs only]")
+                    } else {
+                        append(" [needs: ${nonSystemDeps.joinToString(", ")}]")
+                    }
+                }
             }
 
             return BinaryInspectionResult(
@@ -184,6 +317,10 @@ object RuntimeBinaryValidator {
                 isExecutableFlagSet = file.canExecute(),
                 sizeBytes = size,
                 sha256 = sha,
+                neededLibraries = neededLibs,
+                soname = soname,
+                runpath = runpath,
+                isSelfContainedSystemOnly = isSelfContained,
                 detail = detail
             )
         }

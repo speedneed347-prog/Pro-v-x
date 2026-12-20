@@ -228,6 +228,31 @@ class NativeRuntimeMediaEngine(
         val ffmpegExe = paths.bundledLibraryFile(RuntimePackageId.FFMPEG).takeIf { it.exists() && it.canExecute() }
         val ffprobeExe = paths.bundledLibraryFile(RuntimePackageId.FFPROBE)
         val qjsExe = paths.bundledQjsFile.takeIf { it.exists() && it.canExecute() }
+
+        if (streamMode == StreamMode.AUDIO_ONLY.name && targetExtension.equals("mp3", ignoreCase = true) && ffmpegExe != null) {
+            val encProbe = processEngine.execute(
+                jobId = "enc_check_$taskId",
+                label = "Check MP3 Encoder",
+                executablePath = ffmpegExe.absolutePath,
+                args = RuntimeProcessEngine.buildEncodersArgs(),
+                timeoutMs = 10_000L
+            )
+            if (encProbe.isSuccess && !encProbe.stdout.contains("libmp3lame")) {
+                val msg = "Bundled LGPL FFmpeg does not include libmp3lame for MP3 encoding. Select M4A (AAC) or switch to Termux mode for MP3."
+                return@withContext Triple(
+                    TermuxExecutionResult(
+                        exitCode = -1,
+                        stdout = "",
+                        stderr = msg,
+                        internalErrorCode = ERR_NATIVE_NOT_READY,
+                        internalErrorMessage = msg
+                    ),
+                    null,
+                    msg
+                )
+            }
+        }
+
         val safeReferer = refererUrl
             ?.let { (UrlValidator.validate(it) as? UrlValidationResult.Valid)?.normalizedUrl }
 

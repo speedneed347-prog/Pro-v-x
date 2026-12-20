@@ -44,14 +44,22 @@ class RuntimeBundleExtractor(
         val ffmpegZip = paths.bundledFfmpegZipFile
 
         if (!pythonZip.exists() && !ffmpegZip.exists()) {
+            if (paths.ffmpegRootDir.exists()) {
+                runCatching { paths.ffmpegRootDir.deleteRecursively() }
+            }
             return BundleExtractionResult(
                 pythonExtracted = false,
-                ffmpegExtracted = false,
+                ffmpegExtracted = true, // Static FFmpeg/FFprobe do not require extracted archives
                 ytDlpSeeded = seedYtDlpIfMissing(),
                 symlinksCreated = 0,
                 filesExtracted = 0,
                 errorMessage = null
             )
+        }
+
+        // Clean stale extracted FFmpeg libs when using self-contained static libffmpeg.so/libffprobe.so
+        if (!ffmpegZip.exists() && paths.ffmpegRootDir.exists()) {
+            runCatching { paths.ffmpegRootDir.deleteRecursively() }
         }
 
         val currentStamp = buildStamp(pythonZip, ffmpegZip)
@@ -62,16 +70,19 @@ class RuntimeBundleExtractor(
         val avdeviceMarker = File(paths.ffmpegLibDir, "libavdevice.so.61")
         val certMarker = paths.bundledCertFile
 
+        val pyReady = !pythonZip.exists() || (isReadableNonEmpty(pythonMarker) && isReadableNonEmpty(androidSupportMarker) && isReadableNonEmpty(certMarker))
+        val ffReady = !ffmpegZip.exists() || (isReadableNonEmpty(ffmpegMarker) && isReadableNonEmpty(avdeviceMarker))
+
         if (!force &&
             stampFile.exists() &&
             stampFile.readText().trim() == currentStamp &&
-            (!pythonZip.exists() || (pythonMarker.exists() && androidSupportMarker.exists() && certMarker.exists())) &&
-            (!ffmpegZip.exists() || (ffmpegMarker.exists() && avdeviceMarker.exists()))
+            pyReady &&
+            ffReady
         ) {
             val ytSeeded = seedYtDlpIfMissing()
             return BundleExtractionResult(
-                pythonExtracted = pythonMarker.exists() && androidSupportMarker.exists(),
-                ffmpegExtracted = ffmpegMarker.exists() && avdeviceMarker.exists(),
+                pythonExtracted = !pythonZip.exists() || (isReadableNonEmpty(pythonMarker) && isReadableNonEmpty(androidSupportMarker)),
+                ffmpegExtracted = ffReady,
                 ytDlpSeeded = ytSeeded,
                 symlinksCreated = 0,
                 filesExtracted = 0,
@@ -81,42 +92,48 @@ class RuntimeBundleExtractor(
 
         var filesCount = 0
         var linksCount = 0
-        var pyOk = false
-        var ffOk = false
+        var pyOk = !pythonZip.exists()
+        var ffOk = !ffmpegZip.exists()
         var error: String? = null
 
         try {
             if (pythonZip.exists() && pythonZip.isFile) {
                 paths.pythonRootDir.deleteRecursively()
                 paths.pythonRootDir.mkdirs()
+                ensureDirTraversable(paths.pythonRootDir)
                 val (f, l) = extractZipWithSymlinks(pythonZip, paths.pythonRootDir)
                 filesCount += f
                 linksCount += l
-                pyOk = pythonMarker.exists() && androidSupportMarker.exists()
+                ensureDirTraversable(paths.pythonUsrDir)
+                ensureDirTraversable(paths.pythonLibDir)
+                pyOk = isReadableNonEmpty(pythonMarker) && isReadableNonEmpty(androidSupportMarker) && isReadableNonEmpty(certMarker)
                 paths.appendLog("INFO", "BUNDLE", "Extracted Python 3.12 runtime ($f files, $l symlinks, ok=$pyOk).")
             }
 
             if (ffmpegZip.exists() && ffmpegZip.isFile) {
                 paths.ffmpegRootDir.deleteRecursively()
                 paths.ffmpegRootDir.mkdirs()
+                ensureDirTraversable(paths.ffmpegRootDir)
                 val (f, l) = extractZipWithSymlinks(ffmpegZip, paths.ffmpegRootDir)
                 filesCount += f
                 linksCount += l
-                ffOk = ffmpegMarker.exists() && avdeviceMarker.exists()
+                ensureDirTraversable(paths.ffmpegLibDir)
+                ffOk = isReadableNonEmpty(ffmpegMarker) && isReadableNonEmpty(avdeviceMarker)
                 paths.appendLog("INFO", "BUNDLE", "Extracted FFmpeg shared libraries ($f files, $l symlinks, ok=$ffOk).")
             }
 
             val ytSeeded = seedYtDlpIfMissing()
 
-            if ((!pythonZip.exists() || pyOk) && (!ffmpegZip.exists() || ffOk)) {
+            if (pyOk && ffOk) {
                 stampFile.parentFile?.mkdirs()
                 stampFile.writeText(currentStamp)
             } else {
                 error = buildString {
-                    if (pythonZip.exists() && !pythonMarker.exists()) append("libpython3.12.so.1.0 missing after extraction. ")
-                    if (pythonZip.exists() && !androidSupportMarker.exists()) append("libandroid-support.so missing after extraction. ")
-                    if (ffmpegZip.exists() && !ffmpegMarker.exists()) append("libavcodec.so.61 missing after extraction. ")
-                    if (ffmpegZip.exists() && !avdeviceMarker.exists()) append("libavdevice.so.61 missing after extraction.")
+                    if (pythonZip.exists() && !isReadableNonEmpty(pythonMarker)) append("libpython3.12.so.1.0 missing or unreadable. ")
+                    if (pythonZip.exists() && !isReadableNonEmpty(androidSupportMarker)) append("libandroid-support.so missing or unreadable. ")
+                    if (pythonZip.exists() && !isReadableNonEmpty(certMarker)) append("usr/etc/tls/cert.pem missing or unreadable. ")
+                    if (ffmpegZip.exists() && !isReadableNonEmpty(ffmpegMarker)) append("libavcodec.so.61 missing or unreadable. ")
+                    if (ffmpegZip.exists() && !isReadableNonEmpty(avdeviceMarker)) append("libavdevice.so.61 missing or unreadable.")
                 }.trim()
                 paths.appendLog("ERROR", "BUNDLE", error)
             }
@@ -133,8 +150,8 @@ class RuntimeBundleExtractor(
             val msg = "Runtime bundle extraction failed: ${e.message ?: e::class.java.simpleName}"
             paths.appendLog("ERROR", "BUNDLE", msg)
             return BundleExtractionResult(
-                pythonExtracted = pythonMarker.exists(),
-                ffmpegExtracted = ffmpegMarker.exists(),
+                pythonExtracted = isReadableNonEmpty(pythonMarker) && isReadableNonEmpty(androidSupportMarker),
+                ffmpegExtracted = !ffmpegZip.exists() || isReadableNonEmpty(ffmpegMarker),
                 ytDlpSeeded = paths.packageFile(RuntimePackageId.YTDLP).exists(),
                 symlinksCreated = linksCount,
                 filesExtracted = filesCount,
@@ -174,8 +191,19 @@ class RuntimeBundleExtractor(
 
     private fun buildStamp(pythonZip: File, ffmpegZip: File): String {
         val pyInfo = if (pythonZip.exists()) "${pythonZip.length()}:${pythonZip.lastModified()}" else "none"
-        val ffInfo = if (ffmpegZip.exists()) "${ffmpegZip.length()}:${ffmpegZip.lastModified()}" else "none"
-        return "v2|py=$pyInfo|ff=$ffInfo"
+        val ffInfo = if (ffmpegZip.exists()) "${ffmpegZip.length()}:${ffmpegZip.lastModified()}" else "static"
+        return "v3|py=$pyInfo|ff=$ffInfo"
+    }
+
+    private fun isReadableNonEmpty(file: File): Boolean =
+        file.exists() && file.length() > 0L && file.canRead()
+
+    private fun ensureDirTraversable(dir: File) {
+        if (!dir.exists()) return
+        runCatching {
+            dir.setReadable(true, false)
+            dir.setExecutable(true, false)
+        }
     }
 
     /**
@@ -284,7 +312,7 @@ class RuntimeBundleExtractor(
                     }
                 } else {
                     FileOutputStream(outFile).use { it.write(dataBytes) }
-                    runCatching { outFile.setReadable(true, true) }
+                    runCatching { outFile.setReadable(true, false) }
                     extractedFiles++
                 }
             }
@@ -298,7 +326,7 @@ class RuntimeBundleExtractor(
             ) {
                 runCatching {
                     resolved.copyTo(linkFile, overwrite = true)
-                    linkFile.setReadable(true, true)
+                    linkFile.setReadable(true, false)
                     createdSymlinks++
                 }.onFailure {
                     paths.appendLog("WARN", "BUNDLE", "Symlink fallback copy failed: ${linkFile.name} -> $linkTarget (${it.message})")

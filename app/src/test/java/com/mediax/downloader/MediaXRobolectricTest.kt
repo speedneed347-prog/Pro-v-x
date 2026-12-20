@@ -695,36 +695,68 @@ class MediaXRobolectricTest {
     }
 
     @Test
-    fun runtimeBundleExtractor_extractsRealFfmpegAndPythonArchivesWithSymlinks() {
+    fun runtimeBinaries_ffmpegAndFfprobeAreStatic16KbAligned_andPythonDepsExtractCleanly() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val paths = RuntimePaths(context)
         val extractor = com.mediax.downloader.runtime.RuntimeBundleExtractor(context, paths)
 
-        val ffmpegZip = File("src/main/jniLibs/arm64-v8a/libffmpeg.zip.so")
+        val ffmpegFile = File("src/main/jniLibs/arm64-v8a/libffmpeg.so")
+        val ffprobeFile = File("src/main/jniLibs/arm64-v8a/libffprobe.so")
+        val qjsFile = File("src/main/jniLibs/arm64-v8a/libqjs.so")
+        val pythonExeFile = File("src/main/jniLibs/arm64-v8a/libpython3.so")
         val pythonZip = File("src/main/jniLibs/arm64-v8a/libpython.zip.so")
-        assertTrue("Expected real libffmpeg.zip.so at ${ffmpegZip.absolutePath}", ffmpegZip.exists())
-        assertTrue("Expected real libpython.zip.so at ${pythonZip.absolutePath}", pythonZip.exists())
+        val legacyFfmpegZip = File("src/main/jniLibs/arm64-v8a/libffmpeg.zip.so")
 
-        val ffOut = File(paths.tempDir, "test_extract_ff").apply { deleteRecursively(); mkdirs() }
+        assertFalse("Legacy libffmpeg.zip.so must be removed", legacyFfmpegZip.exists())
+        assertTrue("Expected static libffmpeg.so", ffmpegFile.exists())
+        assertTrue("Expected static libffprobe.so", ffprobeFile.exists())
+        assertTrue("Expected libqjs.so", qjsFile.exists())
+        assertTrue("Expected libpython3.so", pythonExeFile.exists())
+        assertTrue("Expected real libpython.zip.so", pythonZip.exists())
+
+        listOf(ffmpegFile, ffprobeFile, qjsFile).forEach { bin ->
+            val insp = RuntimeBinaryValidator.inspectBinary(bin, computeHash = false)
+            assertEquals("ELF format for ${bin.name}", com.mediax.downloader.runtime.BinaryFormat.ELF, insp.format)
+            assertEquals("arm64-v8a ABI for ${bin.name}", "arm64-v8a", insp.architecture)
+            assertTrue("PIE ET_DYN for ${bin.name}", insp.isPieOrShared)
+            assertEquals("/system/bin/linker64", insp.elfInterpreter)
+            assertEquals("Android Bionic compatible for ${bin.name}", true, insp.isAndroidBionicCompatible)
+            assertEquals("16KB page aligned for ${bin.name}", true, insp.is16KbPageAligned)
+            assertEquals("Self-contained system libs only for ${bin.name}: ${insp.neededLibraries}", true, insp.isSelfContainedSystemOnly)
+            assertFalse("${bin.name} must not depend on libavdevice.so.61", insp.neededLibraries.contains("libavdevice.so.61"))
+            if (bin.name != "libqjs.so") {
+                assertTrue("${bin.name} must not have Termux RUNPATH: ${insp.runpath}", insp.runpath?.contains("com.termux") != true)
+            }
+            assertTrue("Missing deps for ${bin.name}", RuntimeBinaryValidator.findMissingDependencies(insp.neededLibraries, emptyList()).isEmpty())
+        }
+
+        val pyInsp = RuntimeBinaryValidator.inspectBinary(pythonExeFile, computeHash = false)
+        assertEquals("/system/bin/linker64", pyInsp.elfInterpreter)
+        assertEquals(true, pyInsp.is16KbPageAligned)
+        assertTrue("libpython3.so must report missing deps without extracted dir",
+            RuntimeBinaryValidator.findMissingDependencies(pyInsp.neededLibraries, emptyList()).contains("libandroid-support.so"))
+
         val pyOut = File(paths.tempDir, "test_extract_py").apply { deleteRecursively(); mkdirs() }
         try {
-            val (ffFiles, ffLinks) = extractor.extractZipWithSymlinks(ffmpegZip, ffOut)
-            assertTrue("Expected FFmpeg files > 100, got $ffFiles", ffFiles > 100)
-            assertTrue("Expected FFmpeg symlinks > 40, got $ffLinks", ffLinks > 40)
-            assertTrue("libavdevice.so.61 must exist", File(ffOut, "usr/lib/libavdevice.so.61").exists())
-            assertTrue("libavcodec.so.61 must exist", File(ffOut, "usr/lib/libavcodec.so.61").exists())
-            assertTrue("libavformat.so.61 must exist", File(ffOut, "usr/lib/libavformat.so.61").exists())
-
             val (pyFiles, pyLinks) = extractor.extractZipWithSymlinks(pythonZip, pyOut)
             assertTrue("Expected Python files > 800, got $pyFiles", pyFiles > 800)
             assertTrue("Expected Python symlinks > 30, got $pyLinks", pyLinks > 30)
-            assertTrue("libandroid-support.so must exist", File(pyOut, "usr/lib/libandroid-support.so").exists())
-            assertTrue("libpython3.12.so.1.0 must exist", File(pyOut, "usr/lib/libpython3.12.so.1.0").exists())
+            val pyLibDir = File(pyOut, "usr/lib")
+            assertTrue("libandroid-support.so must exist", File(pyLibDir, "libandroid-support.so").exists())
+            assertTrue("libpython3.12.so.1.0 must exist", File(pyLibDir, "libpython3.12.so.1.0").exists())
             assertTrue("usr/etc/tls/cert.pem must exist", File(pyOut, "usr/etc/tls/cert.pem").exists())
+            val unresolvedPy = RuntimeBinaryValidator.findMissingDependencies(pyInsp.neededLibraries, listOf(pyLibDir))
+            assertTrue("All libpython3.so deps must resolve in usr/lib, unresolved=$unresolvedPy", unresolvedPy.isEmpty())
         } finally {
-            ffOut.deleteRecursively()
             pyOut.deleteRecursively()
         }
+
+        assertEquals(listOf("-hide_banner", "-encoders"), com.mediax.downloader.runtime.RuntimeProcessEngine.buildEncodersArgs())
+        assertEquals(listOf("-hide_banner", "-decoders"), com.mediax.downloader.runtime.RuntimeProcessEngine.buildDecodersArgs())
+        assertEquals(listOf("-hide_banner", "-formats"), com.mediax.downloader.runtime.RuntimeProcessEngine.buildFormatsArgs())
+        val compressArgs = com.mediax.downloader.runtime.RuntimeProcessEngine.buildCompressArgs("/in.mp4", "/out.mp4")
+        assertTrue("Default LGPL compress codec should be mpeg4", compressArgs.contains("mpeg4"))
+        assertFalse("Default compress args must not require GPL libx264", compressArgs.contains("libx264"))
     }
 
     @Test
