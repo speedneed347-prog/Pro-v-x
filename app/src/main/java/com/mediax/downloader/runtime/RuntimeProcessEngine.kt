@@ -70,26 +70,42 @@ class RuntimeProcessEngine(private val paths: RuntimePaths) {
                 pb.directory(workingDir)
             }
             val env = pb.environment()
-            val libPaths = listOf(paths.nativeLibraryDir.absolutePath, paths.libDir.absolutePath)
-                .filter { it.isNotBlank() }
-                .joinToString(":")
-            if (libPaths.isNotBlank()) {
-                env["LD_LIBRARY_PATH"] = listOfNotNull(env["LD_LIBRARY_PATH"], libPaths)
+            val isPython = execFile.name.contains("python", ignoreCase = true)
+            val orderedLibDirs = buildList {
+                if (isPython) {
+                    if (paths.pythonLibDir.exists()) add(paths.pythonLibDir.absolutePath)
+                    if (paths.ffmpegLibDir.exists()) add(paths.ffmpegLibDir.absolutePath)
+                } else {
+                    if (paths.ffmpegLibDir.exists()) add(paths.ffmpegLibDir.absolutePath)
+                    if (paths.pythonLibDir.exists()) add(paths.pythonLibDir.absolutePath)
+                }
+                if (paths.nativeLibraryDirPath.isNotBlank()) add(paths.nativeLibraryDirPath)
+                if (paths.libDir.exists()) add(paths.libDir.absolutePath)
+            }.distinct()
+            if (orderedLibDirs.isNotEmpty()) {
+                env["LD_LIBRARY_PATH"] = (orderedLibDirs + listOfNotNull(env["LD_LIBRARY_PATH"]))
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(":")
+            }
+            if (paths.nativeLibraryDirPath.isNotBlank()) {
+                env["PATH"] = listOfNotNull(paths.nativeLibraryDirPath, env["PATH"])
                     .filter { it.isNotBlank() }
                     .joinToString(":")
             }
             env["HOME"] = paths.rootDir.absolutePath
             env["TMPDIR"] = paths.tempDir.absolutePath
-            if (execFile.name.contains("python", ignoreCase = true)) {
+            if (isPython) {
                 env["PYTHONDONTWRITEBYTECODE"] = "1"
-                if (paths.pythonStdlibDir.exists() && paths.pythonStdlibDir.isDirectory) {
-                    env.putIfAbsent("PYTHONHOME", paths.pythonStdlibDir.absolutePath)
-                    env.putIfAbsent("PYTHONPATH", paths.pythonStdlibDir.absolutePath)
+                if (paths.pythonUsrDir.exists() && paths.pythonUsrDir.isDirectory) {
+                    env.putIfAbsent("PYTHONHOME", paths.pythonUsrDir.absolutePath)
                 }
             }
-            if (paths.caCertFile.exists() && paths.caCertFile.length() > 0L) {
-                env.putIfAbsent("SSL_CERT_FILE", paths.caCertFile.absolutePath)
-                env.putIfAbsent("REQUESTS_CA_BUNDLE", paths.caCertFile.absolutePath)
+            val certFile = listOf(paths.bundledCertFile, paths.caCertFile)
+                .firstOrNull { it.exists() && it.length() > 0L }
+            if (certFile != null) {
+                env.putIfAbsent("SSL_CERT_FILE", certFile.absolutePath)
+                env.putIfAbsent("REQUESTS_CA_BUNDLE", certFile.absolutePath)
             }
             env.putAll(extraEnv)
 

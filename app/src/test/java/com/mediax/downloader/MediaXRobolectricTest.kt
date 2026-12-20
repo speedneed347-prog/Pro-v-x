@@ -688,4 +688,37 @@ class MediaXRobolectricTest {
         composeTestRule.onNodeWithTag("runtime_manager_list").performScrollToNode(hasTestTag("runtime_pkg_card_yt-dlp"))
         composeTestRule.onNodeWithTag("runtime_pkg_card_yt-dlp").assertIsDisplayed()
     }
+
+    @Test
+    fun runtimeBundleExtractor_extractsRealFfmpegAndPythonArchivesWithSymlinks() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val paths = RuntimePaths(context)
+        val extractor = com.mediax.downloader.runtime.RuntimeBundleExtractor(context, paths)
+
+        val ffmpegZip = File("src/main/jniLibs/arm64-v8a/libffmpeg.zip.so")
+        val pythonZip = File("src/main/jniLibs/arm64-v8a/libpython.zip.so")
+        assertTrue("Expected real libffmpeg.zip.so at ${ffmpegZip.absolutePath}", ffmpegZip.exists())
+        assertTrue("Expected real libpython.zip.so at ${pythonZip.absolutePath}", pythonZip.exists())
+
+        val ffOut = File(paths.tempDir, "test_extract_ff").apply { deleteRecursively(); mkdirs() }
+        val pyOut = File(paths.tempDir, "test_extract_py").apply { deleteRecursively(); mkdirs() }
+        try {
+            val (ffFiles, ffLinks) = extractor.extractZipWithSymlinks(ffmpegZip, ffOut)
+            assertTrue("Expected FFmpeg files > 100, got $ffFiles", ffFiles > 100)
+            assertTrue("Expected FFmpeg symlinks > 40, got $ffLinks", ffLinks > 40)
+            assertTrue("libavdevice.so.61 must exist", File(ffOut, "usr/lib/libavdevice.so.61").exists())
+            assertTrue("libavcodec.so.61 must exist", File(ffOut, "usr/lib/libavcodec.so.61").exists())
+            assertTrue("libavformat.so.61 must exist", File(ffOut, "usr/lib/libavformat.so.61").exists())
+
+            val (pyFiles, pyLinks) = extractor.extractZipWithSymlinks(pythonZip, pyOut)
+            assertTrue("Expected Python files > 800, got $pyFiles", pyFiles > 800)
+            assertTrue("Expected Python symlinks > 30, got $pyLinks", pyLinks > 30)
+            assertTrue("libandroid-support.so must exist", File(pyOut, "usr/lib/libandroid-support.so").exists())
+            assertTrue("libpython3.12.so.1.0 must exist", File(pyOut, "usr/lib/libpython3.12.so.1.0").exists())
+            assertTrue("usr/etc/tls/cert.pem must exist", File(pyOut, "usr/etc/tls/cert.pem").exists())
+        } finally {
+            ffOut.deleteRecursively()
+            pyOut.deleteRecursively()
+        }
+    }
 }

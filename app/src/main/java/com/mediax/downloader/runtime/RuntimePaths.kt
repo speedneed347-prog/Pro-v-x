@@ -23,8 +23,18 @@ class RuntimePaths(private val context: Context) {
 
     val manifestFile: File get() = File(manifestsDir, "runtime_manifest.json")
     val logFile: File get() = File(logsDir, "runtime.log")
-    val pythonStdlibDir: File get() = File(packagesDir, "python-stdlib")
+    val bundleStampFile: File get() = File(manifestsDir, "bundle_stamp.txt")
+    val pythonRootDir: File get() = File(packagesDir, "python")
+    val pythonUsrDir: File get() = File(pythonRootDir, "usr")
+    val pythonLibDir: File get() = File(pythonUsrDir, "lib")
+    val pythonStdlibDir: File get() = File(pythonLibDir, "python3.12")
+    val bundledCertFile: File get() = File(pythonUsrDir, "etc/tls/cert.pem")
+    val ffmpegRootDir: File get() = File(libDir, "ffmpeg")
+    val ffmpegLibDir: File get() = File(ffmpegRootDir, "usr/lib")
     val caCertFile: File get() = File(configDir, "cacert.pem")
+    val bundledPythonZipFile: File get() = File(nativeLibraryDir, "libpython.zip.so")
+    val bundledFfmpegZipFile: File get() = File(nativeLibraryDir, "libffmpeg.zip.so")
+    val bundledQjsFile: File get() = File(nativeLibraryDir, "libqjs.so")
     val nativeLibraryDirPath: String
         get() = context.applicationInfo?.nativeLibraryDir.orEmpty()
 

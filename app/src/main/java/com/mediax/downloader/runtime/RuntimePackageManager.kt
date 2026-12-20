@@ -29,7 +29,8 @@ class RuntimePackageManager(
     val processEngine: RuntimeProcessEngine = RuntimeProcessEngine(paths),
     private val httpClient: OkHttpClient = RuntimeNetworkDiagnostics.createResilientHttpClient { fallbackMsg ->
         paths.appendLog("INFO", "DNS", fallbackMsg)
-    }
+    },
+    private val bundleExtractor: RuntimeBundleExtractor = RuntimeBundleExtractor(context, paths)
 ) {
 
     private val _uiState = MutableStateFlow(RuntimeUiState())
@@ -96,6 +97,7 @@ class RuntimePackageManager(
     }
 
     suspend fun refreshState() = withContext(Dispatchers.IO) {
+        bundleExtractor.ensureExtracted(force = false)
         refreshStateSync()
     }
 
@@ -147,7 +149,11 @@ class RuntimePackageManager(
     }
 
     suspend fun checkBinaryCompatibility(): BinaryCompatibilityReport = withContext(Dispatchers.IO) {
-        setBusy(true, "Inspecting ELF headers, PT_INTERP, ABI & 16KB page alignment...")
+        setBusy(true, "Preparing APK runtime libraries & checking ELF compatibility...")
+        val extractResult = bundleExtractor.ensureExtracted(force = false)
+        if (extractResult.errorMessage != null) {
+            paths.appendLog("ERROR", "COMPAT", extractResult.errorMessage)
+        }
         val env = getEnvironmentInfo()
         val entries = mutableListOf<BinaryCompatEntry>()
         var compatibleCount = 0
@@ -159,7 +165,23 @@ class RuntimePackageManager(
                 val pyBundled = paths.bundledLibraryFile(RuntimePackageId.PYTHON)
                 val info = if (staged.exists()) RuntimeBinaryValidator.inspectBinary(staged, computeHash = false) else null
                 val pyReady = pyBundled.exists() && pyBundled.canExecute()
-                val isOk = info != null && (info.format == BinaryFormat.ZIPAPP || info.format == BinaryFormat.SCRIPT) && pyReady
+                val probe = if (info != null && (info.format == BinaryFormat.ZIPAPP || info.format == BinaryFormat.SCRIPT) && pyReady) {
+                    processEngine.execute(
+                        jobId = "compat_ytdlp",
+                        label = "Compat Probe yt-dlp",
+                        executablePath = pyBundled.absolutePath,
+                        args = RuntimeProcessEngine.buildYtDlpVersionArgs(staged.absolutePath),
+                        timeoutMs = 15_000L
+                    )
+                } else {
+                    null
+                }
+                val verLine = probe?.stdout?.lineSequence()?.firstOrNull()?.trim()?.take(80)
+                val isOk = info != null &&
+                    (info.format == BinaryFormat.ZIPAPP || info.format == BinaryFormat.SCRIPT) &&
+                    pyReady &&
+                    (probe?.isSuccess == true) &&
+                    !verLine.isNullOrBlank()
                 if (isOk) compatibleCount++ else if (!staged.exists()) missingCount++
                 entries.add(
                     BinaryCompatEntry(
@@ -170,12 +192,15 @@ class RuntimePackageManager(
                         isCompatible = isOk,
                         formatDetail = info?.detail ?: "Not downloaded yet",
                         abiDetail = info?.architecture ?: "noarch (python)",
-                        libcDetail = if (pyReady) "Bundled Python ready" else "Needs bundled libpython3.so",
+                        libcDetail = if (pyReady) "Executed via bundled libpython3.so" else "Needs bundled libpython3.so",
                         pageAlignmentDetail = "N/A (Python zipapp)",
-                        executablePermissionOk = pyReady,
+                        executablePermissionOk = pyReady && (probe?.isSuccess == true),
+                        versionOutput = verLine,
                         issueSummary = when {
-                            !staged.exists() -> "Download official yt-dlp zipapp from GitHub Releases."
+                            !staged.exists() -> "Bundled res/raw/ytdlp missing and not downloaded."
                             !pyReady -> "Requires APK-bundled libpython3.so (app/src/main/jniLibs/${env.primaryAbi}/libpython3.so)."
+                            probe != null && !probe.isSuccess -> "yt-dlp execution failed (${probe.status.name}): ${probe.errorMessage ?: probe.stderr.take(180)}"
+                            isOk && verLine.isNullOrBlank() -> "yt-dlp returned empty version output."
                             else -> null
                         }
                     )
@@ -290,7 +315,11 @@ class RuntimePackageManager(
     }
 
     suspend fun verifyAll(): String = withContext(Dispatchers.IO) {
-        setBusy(true, "Verifying runtime components...")
+        setBusy(true, "Preparing runtime libraries & verifying components...")
+        val extractResult = bundleExtractor.ensureExtracted(force = false)
+        if (extractResult.errorMessage != null) {
+            paths.appendLog("ERROR", "VERIFY", extractResult.errorMessage)
+        }
         val env = getEnvironmentInfo()
         val stored = paths.loadManifest()
         val updatedRecords = mutableListOf<RuntimePackageRecord>()
@@ -331,6 +360,7 @@ class RuntimePackageManager(
 
     suspend fun verifyPackage(pkgId: RuntimePackageId): RuntimePackageRecord = withContext(Dispatchers.IO) {
         setBusy(true, "Verifying ${pkgId.displayName}...")
+        bundleExtractor.ensureExtracted(force = false)
         val env = getEnvironmentInfo()
         val stored = paths.loadManifest()
         val verified = verifyPackageInternal(pkgId, stored[pkgId], env)
@@ -463,9 +493,10 @@ class RuntimePackageManager(
     }
 
     suspend fun repairRuntime(): String = withContext(Dispatchers.IO) {
-        setBusy(true, "Repairing directories, cleaning temp files & re-verifying...")
+        setBusy(true, "Repairing directories, re-extracting APK runtime archives & verifying...")
         val dirsOk = paths.ensureDirectories()
         val tempCleaned = paths.clearTempFiles()
+        val extractResult = bundleExtractor.ensureExtracted(force = true)
         val env = getEnvironmentInfo()
         val stored = paths.loadManifest()
         val repaired = mutableListOf<RuntimePackageRecord>()
@@ -486,8 +517,10 @@ class RuntimePackageManager(
             repaired.add(verifyPackageInternal(pkgId, stored[pkgId], env))
         }
         paths.saveManifest(repaired)
-        val msg = "Repair complete (dirs=${if (dirsOk) "OK" else "FAIL"}, tempCleaned=$tempCleaned, corruptRemoved=$removedCorrupt)."
-        paths.appendLog("INFO", "REPAIR", msg)
+        val msg = "Repair complete (dirs=${if (dirsOk) "OK" else "FAIL"}, tempCleaned=$tempCleaned, corruptRemoved=$removedCorrupt, " +
+            "extracted=${extractResult.filesExtracted}, symlinks=${extractResult.symlinksCreated}" +
+            (extractResult.errorMessage?.let { ", ERROR=$it" } ?: "") + ")."
+        paths.appendLog(if (extractResult.errorMessage != null) "ERROR" else "INFO", "REPAIR", msg)
         _uiState.update {
             it.copy(
                 overallStatus = computeOverallStatus(repaired, false),
@@ -505,6 +538,7 @@ class RuntimePackageManager(
     }
 
     suspend fun runVersionProbe(pkgId: RuntimePackageId): ProcessExecutionResult = withContext(Dispatchers.IO) {
+        bundleExtractor.ensureExtracted(force = false)
         val bundled = paths.bundledLibraryFile(pkgId)
         val staged = paths.packageFile(pkgId)
         val bundledPython = paths.bundledLibraryFile(RuntimePackageId.PYTHON)

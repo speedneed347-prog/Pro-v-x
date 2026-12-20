@@ -154,3 +154,81 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
 }
+
+val verifyNativeRuntimeBinaries by tasks.registering {
+  group = "verification"
+  description = "Verifies that all genuine ARM64 Android Bionic native runtime binaries and yt-dlp zipapp are packaged before building a release APK/AAB."
+
+  val jniArm64Dir = layout.projectDirectory.dir("src/main/jniLibs/arm64-v8a")
+  val ytdlpRawFile = layout.projectDirectory.file("src/main/res/raw/ytdlp")
+
+  doLast {
+    val requiredElfs = listOf("libffmpeg.so", "libffprobe.so", "libpython3.so", "libqjs.so")
+    val requiredZips = listOf("libpython.zip.so", "libffmpeg.zip.so")
+
+    val missing = mutableListOf<String>()
+    val invalid = mutableListOf<String>()
+
+    requiredElfs.forEach { name ->
+      val f = jniArm64Dir.file(name).asFile
+      if (!f.exists() || f.length() < 64L) {
+        missing.add("jniLibs/arm64-v8a/$name")
+      } else {
+        val header = f.inputStream().use { inp ->
+          val b = ByteArray(20)
+          inp.read(b)
+          b
+        }
+        val isElf = header[0] == 0x7F.toByte() && header[1] == 'E'.code.toByte() &&
+          header[2] == 'L'.code.toByte() && header[3] == 'F'.code.toByte()
+        val is64 = header[4].toInt() == 2
+        val isAarch64 = ((header[18].toInt() and 0xFF) or ((header[19].toInt() and 0xFF) shl 8)) == 183
+        val isEtDyn = ((header[16].toInt() and 0xFF) or ((header[17].toInt() and 0xFF) shl 8)) == 3
+        if (!isElf || !is64 || !isAarch64 || !isEtDyn) {
+          invalid.add("jniLibs/arm64-v8a/$name (expected ELF64 EM_AARCH64 ET_DYN PIE)")
+        }
+      }
+    }
+
+    requiredZips.forEach { name ->
+      val f = jniArm64Dir.file(name).asFile
+      if (!f.exists() || f.length() < 1024L) {
+        missing.add("jniLibs/arm64-v8a/$name")
+      } else {
+        val sig = f.inputStream().use { inp ->
+          val b = ByteArray(4)
+          inp.read(b)
+          b
+        }
+        val isZip = sig[0] == 'P'.code.toByte() && sig[1] == 'K'.code.toByte()
+        if (!isZip) {
+          invalid.add("jniLibs/arm64-v8a/$name (expected ZIP archive)")
+        }
+      }
+    }
+
+    val ytdlpFile = ytdlpRawFile.asFile
+    if (!ytdlpFile.exists() || ytdlpFile.length() < 100_000L) {
+      missing.add("res/raw/ytdlp")
+    }
+
+    if (missing.isNotEmpty() || invalid.isNotEmpty()) {
+      throw GradleException(
+        buildString {
+          appendLine("Native runtime packaging verification FAILED:")
+          if (missing.isNotEmpty()) appendLine("  Missing: ${missing.joinToString(", ")}")
+          if (invalid.isNotEmpty()) appendLine("  Invalid: ${invalid.joinToString(", ")}")
+          appendLine("Run bash app/scripts/fetch_native_runtime.sh or see app/NATIVE_RUNTIME_PACKAGING.md.")
+        }
+      )
+    }
+    logger.lifecycle("Verified all ARM64 Android Bionic native runtime binaries and res/raw/ytdlp.")
+  }
+}
+
+tasks.configureEach {
+  if (name == "preReleaseBuild") {
+    dependsOn(verifyNativeRuntimeBinaries)
+  }
+}
+

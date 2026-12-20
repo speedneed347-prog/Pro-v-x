@@ -563,7 +563,7 @@ private fun BinaryCompatibilityReportCard(report: BinaryCompatibilityReport) {
                 ) {
                     Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "${entry.packageId.displayName}: ${if (entry.isCompatible) "COMPATIBLE" else if (entry.isPresent) "INCOMPATIBLE" else "MISSING FROM APK"}",
+                            text = "${entry.packageId.displayName}: ${if (entry.isCompatible) "VERIFIED" else if (entry.isPresent) "INCOMPATIBLE" else "MISSING FROM APK"}",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = if (entry.isCompatible) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
